@@ -7,9 +7,11 @@ import (
 	"log/slog"
 	"math"
 	"net"
+	"net/url"
 	"path/filepath"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -53,12 +55,17 @@ type Config struct {
 	UploadTimeout   time.Duration
 	ShutdownTimeout time.Duration
 	LogLevel        slog.Level
-	StorageDriver   string // driver untuk file baru
+	ImageBaseURL    string
+	VideoBaseURL    string
+	CORSOrigins     []string // berisi "*", daftar origin, atau kosong
+	CacheMaxSize    int64    // byte
+	StorageDriver   string   // driver untuk file baru
 	Telegram        Telegram
 }
 
 func (c Config) DatabasePath() string { return filepath.Join(c.DataDir, "arcdn.db") }
 func (c Config) TempDir() string      { return filepath.Join(c.DataDir, "tmp") }
+func (c Config) CacheDir() string     { return filepath.Join(c.DataDir, "cache") }
 func (c Config) StorageDir() string   { return filepath.Join(c.DataDir, "storage") }
 
 // Load membaca konfigurasi lewat getenv, biasanya os.Getenv. Semua masalah
@@ -109,6 +116,37 @@ func Load(getenv func(string) string) (Config, error) {
 		errs = append(errs, errors.New("ARCDN_LOG_LEVEL harus debug, info, warn, atau error"))
 	}
 
+	cacheMB, err := strconv.ParseInt(value("ARCDN_CACHE_MAX_SIZE_MB", "1024"), 10, 64)
+	if err != nil || cacheMB < mb || cacheMB > math.MaxInt32 {
+		errs = append(errs, errors.New("ARCDN_CACHE_MAX_SIZE_MB harus berupa bilangan bulat, minimal sebesar ARCDN_MAX_FILE_SIZE_MB"))
+	}
+	cfg.CacheMaxSize = cacheMB * bytesPerMB
+
+	baseURL := func(name string) string {
+		origin, ok := parseOrigin(getenv(name))
+		if !ok {
+			errs = append(errs, fmt.Errorf("%s wajib diisi alamat tanpa path, misalnya https://img.example.com", name))
+		}
+		return origin
+	}
+	cfg.ImageBaseURL = baseURL("ARCDN_IMAGE_BASE_URL")
+	cfg.VideoBaseURL = baseURL("ARCDN_VIDEO_BASE_URL")
+
+	switch raw := value("ARCDN_CORS_ORIGINS", "*"); raw {
+	case "none":
+	case "*":
+		cfg.CORSOrigins = []string{"*"}
+	default:
+		for item := range strings.SplitSeq(raw, ",") {
+			origin, ok := parseOrigin(strings.TrimSpace(item))
+			if !ok {
+				errs = append(errs, errors.New("ARCDN_CORS_ORIGINS harus *, none, atau daftar origin dipisah koma, misalnya https://example.com"))
+				break
+			}
+			cfg.CORSOrigins = append(cfg.CORSOrigins, origin)
+		}
+	}
+
 	cfg.StorageDriver = value("ARCDN_STORAGE_DRIVER", DriverLocal)
 	if cfg.StorageDriver != DriverLocal && cfg.StorageDriver != DriverTelegram {
 		errs = append(errs, errors.New("ARCDN_STORAGE_DRIVER harus local atau telegram"))
@@ -142,4 +180,15 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, errors.Join(errs...)
 	}
 	return cfg, nil
+}
+
+// parseOrigin menerima skema dan host saja. Hasilnya huruf kecil tanpa garis
+// miring di akhir, sama seperti header Origin dari browser.
+func parseOrigin(raw string) (string, bool) {
+	u, err := url.Parse(strings.TrimSuffix(raw, "/"))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		return "", false
+	}
+	origin := u.Scheme + "://" + strings.ToLower(u.Host)
+	return origin, strings.EqualFold(origin, u.String())
 }

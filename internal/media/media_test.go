@@ -31,6 +31,9 @@ func TestDetect(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			got, ok := Detect([]byte(tt.head))
+			if ok && Extension(got) == "" {
+				t.Errorf("%s tidak punya ekstensi", got)
+			}
 			if got != tt.want || ok != (tt.want != "") {
 				t.Fatalf("Detect = %q, %v; harusnya %q", got, ok, tt.want)
 			}

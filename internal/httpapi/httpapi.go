@@ -35,6 +35,9 @@ type Options struct {
 	MaxFileSize    int64
 	RequestTimeout time.Duration
 	UploadTimeout  time.Duration
+	ImageBaseURL   string // tanpa garis miring di akhir
+	VideoBaseURL   string
+	CORSOrigins    []string
 }
 
 type api struct{ Options }
@@ -53,6 +56,10 @@ func New(opts Options) http.Handler {
 
 	short := withTimeout(a.RequestTimeout)
 	r.With(short).Get("/healthz", a.health)
+	public := r.With(cors(a.CORSOrigins))
+	public.Get(publicPrefix+"{name}", a.serveFile)
+	public.Head(publicPrefix+"{name}", a.serveFile)
+	public.Options(publicPrefix+"{name}", preflight)
 	r.Route("/api/v1/files", func(r chi.Router) {
 		r.Use(a.authenticate)
 		r.With(withTimeout(a.UploadTimeout)).Post("/", a.upload)
@@ -65,6 +72,7 @@ func New(opts Options) http.Handler {
 
 type fileResponse struct {
 	ID        string    `json:"id"`
+	URL       string    `json:"url"`
 	Name      string    `json:"name"`
 	MIME      string    `json:"mime"`
 	Size      int64     `json:"size"`
@@ -73,8 +81,8 @@ type fileResponse struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
-func toResponse(f domain.File) fileResponse {
-	res := fileResponse{ID: f.PublicID, Name: f.Name, MIME: f.MIME, Size: f.Size, SHA256: f.SHA256, CreatedAt: f.CreatedAt}
+func (a *api) toResponse(f domain.File) fileResponse {
+	res := fileResponse{ID: f.PublicID, URL: a.publicURL(f), Name: f.Name, MIME: f.MIME, Size: f.Size, SHA256: f.SHA256, CreatedAt: f.CreatedAt}
 	if f.Folder != "" {
 		res.Folder = &f.Folder
 	}
@@ -131,7 +139,7 @@ func (a *api) upload(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, status, struct {
 		File      fileResponse `json:"file"`
 		Duplicate bool         `json:"duplicate"`
-	}{toResponse(file), !created})
+	}{a.toResponse(file), !created})
 }
 
 var errNoFile = errors.New("field file tidak ada")
@@ -217,7 +225,7 @@ func (a *api) list(w http.ResponseWriter, r *http.Request) {
 	}
 	items := make([]fileResponse, len(files))
 	for i, f := range files {
-		items[i] = toResponse(f)
+		items[i] = a.toResponse(f)
 	}
 	writeJSON(w, http.StatusOK, struct {
 		Files   []fileResponse `json:"files"`
@@ -241,7 +249,7 @@ func (a *api) get(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]fileResponse{"file": toResponse(file)})
+	writeJSON(w, http.StatusOK, map[string]fileResponse{"file": a.toResponse(file)})
 }
 
 func (a *api) delete(w http.ResponseWriter, r *http.Request) {

@@ -19,6 +19,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/Arifzyn19/AR-CDN/internal/cache"
 	"github.com/Arifzyn19/AR-CDN/internal/config"
 	"github.com/Arifzyn19/AR-CDN/internal/domain"
 	"github.com/Arifzyn19/AR-CDN/internal/httpapi"
@@ -150,6 +151,13 @@ func serve(ctx context.Context, cfg config.Config, files *service.Files, tokens 
 		return fmt.Errorf("membersihkan file sementara: %w", err)
 	}
 
+	fileCache, err := cache.Open(cfg.CacheDir(), cfg.CacheMaxSize, log)
+	if err != nil {
+		listener.Close()
+		return err
+	}
+	files.UseCache(fileCache)
+
 	srv := &http.Server{
 		Handler: httpapi.New(httpapi.Options{
 			Files:          files,
@@ -158,6 +166,9 @@ func serve(ctx context.Context, cfg config.Config, files *service.Files, tokens 
 			MaxFileSize:    cfg.MaxFileSize,
 			RequestTimeout: cfg.RequestTimeout,
 			UploadTimeout:  cfg.UploadTimeout,
+			ImageBaseURL:   cfg.ImageBaseURL,
+			VideoBaseURL:   cfg.VideoBaseURL,
+			CORSOrigins:    cfg.CORSOrigins,
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       cfg.RequestTimeout,

@@ -8,7 +8,17 @@ import (
 	"time"
 )
 
-func env(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
+// env menambahkan base URL yang wajib, kecuali sudah diisi.
+func env(m map[string]string) func(string) string {
+	return func(k string) string {
+		if v, ok := m[k]; ok {
+			return v
+		}
+		return map[string]string{
+			"ARCDN_IMAGE_BASE_URL": "https://img.example.com", "ARCDN_VIDEO_BASE_URL": "https://vid.example.com",
+		}[k]
+	}
+}
 
 func TestLoadDefaults(t *testing.T) {
 	cfg, err := Load(env(map[string]string{"ARCDN_DATA_DIR": t.TempDir()}))
@@ -59,10 +69,36 @@ func TestTelegramConfig(t *testing.T) {
 			if k == name {
 				return bad
 			}
-			return base[k]
+			return env(base)(k)
 		})
 		if err == nil || !strings.Contains(err.Error(), name) || strings.Contains(err.Error(), "rahasia") {
 			t.Errorf("%s=%s: %v", name, bad, err)
+		}
+	}
+}
+
+func TestPublicURLConfig(t *testing.T) {
+	load := func(k, v string) (Config, error) {
+		return Load(env(map[string]string{"ARCDN_DATA_DIR": t.TempDir(), k: v}))
+	}
+	cfg, err := load("ARCDN_IMAGE_BASE_URL", "https://IMG.example.com:8443/")
+	if err != nil || cfg.ImageBaseURL != "https://img.example.com:8443" || cfg.CacheMaxSize != 1<<30 {
+		t.Fatalf("%+v, %v", cfg, err)
+	}
+	for raw, want := range map[string]string{
+		"": "[*]", "none": "[]", "https://a.com, http://localhost:3000/": "[https://a.com http://localhost:3000]",
+	} {
+		if cfg, err := load("ARCDN_CORS_ORIGINS", raw); err != nil || fmt.Sprint(cfg.CORSOrigins) != want {
+			t.Errorf("CORS %q = %v, %v", raw, cfg.CORSOrigins, err)
+		}
+	}
+	for _, bad := range [][2]string{
+		{"ARCDN_IMAGE_BASE_URL", ""}, {"ARCDN_VIDEO_BASE_URL", "vid.example.com"}, {"ARCDN_IMAGE_BASE_URL", "ftp://a.com"},
+		{"ARCDN_IMAGE_BASE_URL", "https://a.com/path"}, {"ARCDN_IMAGE_BASE_URL", "https://a.com?x=1"},
+		{"ARCDN_IMAGE_BASE_URL", "https://u:p@a.com"}, {"ARCDN_CORS_ORIGINS", "https://a.com,*"}, {"ARCDN_CACHE_MAX_SIZE_MB", "49"},
+	} {
+		if _, err := load(bad[0], bad[1]); err == nil || !strings.Contains(err.Error(), bad[0]) {
+			t.Errorf("%s=%q: %v", bad[0], bad[1], err)
 		}
 	}
 }

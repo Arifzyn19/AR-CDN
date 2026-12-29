@@ -17,6 +17,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/Arifzyn19/AR-CDN/internal/cache"
 	"github.com/Arifzyn19/AR-CDN/internal/domain"
 	"github.com/Arifzyn19/AR-CDN/internal/media"
 	"github.com/Arifzyn19/AR-CDN/internal/repository"
@@ -33,6 +34,7 @@ type Files struct {
 	repo    *repository.Repository
 	primary storage.Driver
 	drivers map[string]storage.Driver
+	cache   *cache.Cache
 	tempDir string
 	maxSize int64
 	log     *slog.Logger
@@ -173,6 +175,9 @@ func (s *Files) Delete(ctx context.Context, publicID string) (needsReview int, e
 	}
 	if err := s.repo.MarkDeleting(ctx, file.ID); err != nil {
 		return 0, fmt.Errorf("menandai penghapusan: %w", err)
+	}
+	if s.cache != nil {
+		s.cache.Remove(file.PublicID)
 	}
 	var left []domain.Leftover
 	for _, replica := range replicas {

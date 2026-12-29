@@ -2,6 +2,7 @@
 package telegramtest
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -92,8 +93,10 @@ func (s *Server) ExpirePaths() {
 func (s *Server) Corrupt() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, b := range s.files {
+	for id, b := range s.files {
+		b = bytes.Clone(b) // isi lama mungkin masih dikirim
 		b[len(b)-1] ^= 0xff
+		s.files[id] = b
 	}
 }
 

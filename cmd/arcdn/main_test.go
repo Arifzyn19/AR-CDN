@@ -18,7 +18,7 @@ import (
 )
 
 func TestTokenCommands(t *testing.T) {
-	env := map[string]string{"ARCDN_DATA_DIR": t.TempDir()}
+	env := map[string]string{"ARCDN_IMAGE_BASE_URL": "http://img.test", "ARCDN_VIDEO_BASE_URL": "http://vid.test", "ARCDN_DATA_DIR": t.TempDir()}
 	cli := func(args ...string) (string, error) {
 		var out bytes.Buffer
 		err := run(context.Background(), args, func(k string) string { return env[k] }, &out, io.Discard)
@@ -55,7 +55,7 @@ func TestTokenCommands(t *testing.T) {
 }
 
 func TestServeStopsWhenContextEnds(t *testing.T) {
-	env := map[string]string{"ARCDN_DATA_DIR": t.TempDir(), "ARCDN_ADDR": "127.0.0.1:0"}
+	env := map[string]string{"ARCDN_IMAGE_BASE_URL": "http://img.test", "ARCDN_VIDEO_BASE_URL": "http://vid.test", "ARCDN_DATA_DIR": t.TempDir(), "ARCDN_ADDR": "127.0.0.1:0"}
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
 	if err := run(ctx, []string{"serve"}, func(k string) string { return env[k] }, io.Discard, io.Discard); err != nil {
@@ -71,6 +71,7 @@ func TestVerifyAndReviewWithTelegram(t *testing.T) {
 	defer func() { telegramAPIURL = original }()
 
 	env := map[string]string{
+		"ARCDN_IMAGE_BASE_URL": "http://img.test", "ARCDN_VIDEO_BASE_URL": "http://vid.test",
 		"ARCDN_DATA_DIR": t.TempDir(), "ARCDN_STORAGE_DRIVER": "telegram",
 		"ARCDN_TELEGRAM_BOT_TOKEN": telegramtest.Token, "ARCDN_TELEGRAM_CHANNEL_ID": strconv.Itoa(telegramtest.ChannelID),
 		"ARCDN_TELEGRAM_SEND_INTERVAL": "1ms",

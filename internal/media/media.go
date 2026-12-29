@@ -17,6 +17,19 @@ var mp4Brands = []string{
 	"mp41", "mp42", "avc1", "dash", "MSNV", "M4V ", "M4VH", "M4VP",
 }
 
+var extensions = map[string]string{
+	"image/jpeg": "jpg",
+	"image/png":  "png",
+	"image/gif":  "gif",
+	"image/webp": "webp",
+	"image/avif": "avif",
+	"video/mp4":  "mp4",
+	"video/webm": "webm",
+}
+
+// Extension mengembalikan ekstensi URL, tanpa titik, untuk MIME hasil Detect.
+func Extension(mime string) string { return extensions[mime] }
+
 // Detect mengembalikan MIME kalau head adalah awal dari tipe yang diizinkan.
 func Detect(head []byte) (mime string, ok bool) {
 	switch {
