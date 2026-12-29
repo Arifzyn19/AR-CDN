@@ -25,7 +25,8 @@ CDN pribadi untuk satu pemilik. Isinya gambar dan video kecil. File asli disimpa
 
 ## Aturan keamanan
 
-- Token bot, API token, dan password hanya dari env. Jangan pernah masuk ke log, respons, pesan error, atau git.
+- Token bot dan hash password hanya dari env. API token hanya disimpan sebagai hash di database dan ditampilkan sekali saat dibuat.
+- Token bot, API token, dan password jangan pernah masuk ke log, respons, pesan error, atau git. Satu-satunya pengecualian: API token baru ditampilkan sekali saat dibuat.
 - URL download Telegram memuat token bot. Perlakukan sebagai rahasia, termasuk saat membungkus error dari HTTP client.
 - Tipe file ditentukan dari isi file, bukan ekstensi atau header kiriman klien.
 - Tipe yang diizinkan: JPEG, PNG, WebP, GIF, AVIF, MP4, WebM. SVG dan HTML ditolak karena bisa memuat script.

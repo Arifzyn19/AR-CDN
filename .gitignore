@@ -1,49 +1,18 @@
-# Node modules
-node_modules/
-
-# Logs
-logs/
-*.log
-npm-debug.log*
-
-# Dependency directories
-jspm_packages/
-
-# TypeScript
-*.tsbuildinfo
-
-# Output directories
-dist/
-build/
-
-# Environment files
+# Rahasia
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
 
-# Uploads
-uploads/
+# Data aplikasi
+/data/
 
-# IDEs and editors
+# Hasil build dan test
+/bin/
+*.test
+*.out
+
+# Editor dan OS
 .vscode/
 .idea/
-
-# Operating System files
 .DS_Store
 Thumbs.db
-
-# Compiled files
-*.map
-
-# Typescript build
-*.tsbuildinfo
-
-# OS generated files
-*.swp
-*.swo
-
-# Coverage directory used by tools like istanbul
-coverage/
-
-# Prettier
-.prettierignore 

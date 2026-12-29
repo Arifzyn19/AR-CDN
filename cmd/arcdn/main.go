@@ -1,0 +1,202 @@
+// Perintah arcdn menjalankan server CDN dan mengelola API token.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"strconv"
+	"syscall"
+	"text/tabwriter"
+	"time"
+
+	"github.com/Arifzyn19/AR-CDN/internal/config"
+	"github.com/Arifzyn19/AR-CDN/internal/domain"
+	"github.com/Arifzyn19/AR-CDN/internal/httpapi"
+	"github.com/Arifzyn19/AR-CDN/internal/repository"
+	"github.com/Arifzyn19/AR-CDN/internal/service"
+	"github.com/Arifzyn19/AR-CDN/internal/storage/local"
+)
+
+const usage = `Pemakaian:
+  arcdn serve                      Menjalankan server
+  arcdn token create -name NAMA    Membuat API token
+  arcdn token list                 Menampilkan daftar API token
+  arcdn token revoke ID            Mencabut API token
+`
+
+var errUsage = errors.New("perintah tidak dikenal")
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	err := run(ctx, os.Args[1:], os.Getenv, os.Stdout, os.Stderr)
+	switch {
+	case err == nil, errors.Is(err, flag.ErrHelp):
+	case errors.Is(err, errUsage):
+		fmt.Fprint(os.Stderr, usage)
+		os.Exit(2)
+	default:
+		fmt.Fprintf(os.Stderr, "arcdn: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+func run(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer) error {
+	if len(args) == 0 || (args[0] != "serve" && args[0] != "token") {
+		return errUsage
+	}
+	cfg, err := config.Load(getenv)
+	if err != nil {
+		return fmt.Errorf("konfigurasi tidak valid:\n%w", err)
+	}
+	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
+		return fmt.Errorf("membuat folder data: %w", err)
+	}
+	repo, err := repository.Open(ctx, cfg.DatabasePath())
+	if err != nil {
+		return err
+	}
+	defer repo.Close()
+
+	tokens := service.NewTokens(repo)
+	if args[0] == "token" {
+		return runToken(ctx, args[1:], tokens, stdout, stderr)
+	}
+	if len(args) > 1 {
+		return errUsage
+	}
+	return serve(ctx, cfg, repo, tokens, stderr)
+}
+
+func serve(ctx context.Context, cfg config.Config, repo *repository.Repository, tokens *service.Tokens, stderr io.Writer) error {
+	log := slog.New(slog.NewJSONHandler(stderr, &slog.HandlerOptions{Level: cfg.LogLevel}))
+
+	driver, err := local.New(cfg.StorageDir())
+	if err != nil {
+		return err
+	}
+	defer driver.Close()
+
+	files, err := service.NewFiles(repo, cfg.TempDir(), cfg.MaxFileSize, log, driver)
+	if err != nil {
+		return err
+	}
+
+	// Port diambil dulu, supaya proses kedua gagal di sini dan tidak sempat
+	// menghapus file sementara milik server yang sedang berjalan.
+	listener, err := net.Listen("tcp", cfg.Addr)
+	if err != nil {
+		return err
+	}
+	if err := files.CleanTemp(); err != nil {
+		listener.Close()
+		return fmt.Errorf("membersihkan file sementara: %w", err)
+	}
+
+	srv := &http.Server{
+		Handler: httpapi.New(httpapi.Options{
+			Files:          files,
+			Tokens:         tokens,
+			Log:            log,
+			MaxFileSize:    cfg.MaxFileSize,
+			RequestTimeout: cfg.RequestTimeout,
+			UploadTimeout:  cfg.UploadTimeout,
+		}),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       cfg.RequestTimeout,
+		// Sedikit lebih lama, supaya respons timeout masih sempat terkirim.
+		WriteTimeout: cfg.RequestTimeout + 5*time.Second,
+		IdleTimeout:  2 * time.Minute,
+		ErrorLog:     slog.NewLogLogger(log.Handler(), slog.LevelWarn),
+	}
+
+	failed := make(chan error, 1)
+	go func() { failed <- srv.Serve(listener) }()
+	log.Info("server berjalan", "addr", listener.Addr().String())
+
+	select {
+	case err := <-failed:
+		return err
+	case <-ctx.Done():
+	}
+
+	log.Info("server berhenti, menunggu request selesai")
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
+	defer cancel()
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		srv.Close()
+		return fmt.Errorf("masih ada request saat batas waktu berhenti habis: %w", err)
+	}
+	return nil
+}
+
+func runToken(ctx context.Context, args []string, tokens *service.Tokens, stdout, stderr io.Writer) error {
+	if len(args) == 0 {
+		return errUsage
+	}
+	switch args[0] {
+	case "create":
+		flags := flag.NewFlagSet("token create", flag.ContinueOnError)
+		flags.SetOutput(stderr)
+		name := flags.String("name", "", "nama token, misalnya laptop")
+		if err := flags.Parse(args[1:]); err != nil {
+			return err
+		}
+		if flags.NArg() > 0 {
+			return errUsage
+		}
+		id, secret, err := tokens.Create(ctx, *name)
+		if err != nil {
+			return err
+		}
+		// Hanya token yang ke stdout, supaya mudah dipakai di skrip.
+		fmt.Fprintf(stderr, "Token dibuat dengan ID %d. Simpan sekarang, token tidak akan ditampilkan lagi.\n", id)
+		fmt.Fprintln(stdout, secret)
+		return nil
+
+	case "list":
+		if len(args) > 1 {
+			return errUsage
+		}
+		list, err := tokens.List(ctx)
+		if err != nil {
+			return err
+		}
+		tw := tabwriter.NewWriter(stdout, 0, 0, 2, ' ', 0)
+		fmt.Fprintln(tw, "ID\tNAMA\tDIBUAT\tSTATUS")
+		for _, t := range list {
+			status := "aktif"
+			if t.RevokedAt != nil {
+				status = "dicabut " + t.RevokedAt.Format(time.DateTime)
+			}
+			fmt.Fprintf(tw, "%d\t%s\t%s\t%s\n", t.ID, t.Name, t.CreatedAt.Format(time.DateTime), status)
+		}
+		return tw.Flush()
+
+	case "revoke":
+		if len(args) != 2 {
+			return errUsage
+		}
+		id, err := strconv.ParseInt(args[1], 10, 64)
+		if err != nil {
+			return errors.New("ID token harus berupa angka")
+		}
+		if err := tokens.Revoke(ctx, id); errors.Is(err, domain.ErrNotFound) {
+			return fmt.Errorf("token aktif dengan ID %d tidak ditemukan", id)
+		} else if err != nil {
+			return err
+		}
+		fmt.Fprintf(stdout, "Token %d dicabut.\n", id)
+		return nil
+	}
+	return errUsage
+}
