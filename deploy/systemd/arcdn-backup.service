@@ -1,0 +1,40 @@
+[Unit]
+Description=Backup database AR CDN
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=arcdn
+Group=arcdn
+EnvironmentFile=/etc/arcdn/arcdn.env
+# Kredensial tujuan backup hanya terlihat oleh service ini, tidak oleh server web.
+LoadCredential=rclone.conf:/etc/arcdn/rclone.conf
+Environment=HOME=/tmp
+# Berhenti di langkah pertama yang gagal. Salinan lama di luar VPS baru dihapus
+# setelah salinan terbaru terkirim.
+ExecStart=/opt/arcdn/arcdn backup
+ExecStart=/usr/bin/rclone --config ${CREDENTIALS_DIRECTORY}/rclone.conf copy /var/lib/arcdn/backups ${ARCDN_BACKUP_REMOTE} --include arcdn-*.age
+ExecStart=/usr/bin/rclone --config ${CREDENTIALS_DIRECTORY}/rclone.conf delete ${ARCDN_BACKUP_REMOTE} --include arcdn-*.age --min-age 90d
+TimeoutStartSec=30min
+Nice=10
+
+StateDirectory=arcdn
+StateDirectoryMode=0700
+UMask=0077
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+NoNewPrivileges=true
+CapabilityBoundingSet=
+LockPersonality=true
+ProtectControlGroups=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictNamespaces=true
+RestrictSUIDSGID=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM

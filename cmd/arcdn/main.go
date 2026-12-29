@@ -20,6 +20,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/Arifzyn19/AR-CDN/internal/backup"
 	"github.com/Arifzyn19/AR-CDN/internal/cache"
 	"github.com/Arifzyn19/AR-CDN/internal/config"
 	"github.com/Arifzyn19/AR-CDN/internal/domain"
@@ -38,6 +39,10 @@ const usage = `Pemakaian:
   arcdn token list                 Menampilkan daftar API token
   arcdn token revoke ID            Mencabut API token
   arcdn password                   Membuat hash password panel dari stdin
+  arcdn config                     Memeriksa konfigurasi tanpa menyentuh data
+  arcdn backup                     Membuat backup database terenkripsi
+  arcdn backup key                 Membuat pasangan kunci backup
+  arcdn restore FILE               Memulihkan database, kunci rahasia dibaca dari stdin
   arcdn verify ID...               Mengunduh file dari storage dan mencocokkan hash
   arcdn review list                Menampilkan sisa file di storage yang gagal dihapus
   arcdn review retry               Mencoba menghapus lagi semua sisa itu
@@ -69,12 +74,46 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdin i
 	if len(args) == 1 && args[0] == "password" {
 		return runPassword(stdin, stdout, stderr)
 	}
-	if len(args) == 0 || !slices.Contains([]string{"serve", "token", "verify", "review"}, args[0]) {
+	if slices.Equal(args, []string{"backup", "key"}) {
+		return runBackupKey(stdout, stderr)
+	}
+	if len(args) == 0 || !slices.Contains([]string{"serve", "config", "backup", "restore", "token", "verify", "review"}, args[0]) {
 		return errUsage
 	}
 	cfg, err := config.Load(getenv)
 	if err != nil {
 		return fmt.Errorf("konfigurasi tidak valid:\n%w", err)
+	}
+	switch args[0] {
+	case "config":
+		if len(args) > 1 {
+			return errUsage
+		}
+		fmt.Fprintf(stdout, "ARCDN_ADDR=%s\nARCDN_DATA_DIR=%s\n", cfg.Addr, cfg.DataDir)
+		return nil
+	case "backup":
+		if len(args) > 1 {
+			return errUsage
+		}
+		if cfg.BackupRecipient == "" {
+			return errors.New("ARCDN_BACKUP_RECIPIENT belum diisi. Buat kuncinya dengan \"arcdn backup key\"")
+		}
+		path, err := backup.Create(ctx, cfg.DatabasePath(), cfg.BackupDir(), cfg.BackupRecipient, cfg.BackupKeep, time.Now())
+		if err != nil {
+			return err
+		}
+		fmt.Fprintln(stdout, path)
+		return nil
+	case "restore":
+		if len(args) != 2 {
+			return errUsage
+		}
+		fmt.Fprintln(stderr, "Menunggu kunci rahasia dari stdin. Kalau ditempel, akhiri dengan Enter lalu Ctrl-D.")
+		if err := backup.Restore(ctx, args[1], cfg.DatabasePath(), io.LimitReader(stdin, 64<<10)); err != nil {
+			return err
+		}
+		fmt.Fprintln(stdout, "Database dipulihkan ke", cfg.DatabasePath())
+		return nil
 	}
 	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
 		return fmt.Errorf("membuat folder data: %w", err)
@@ -177,6 +216,7 @@ func serve(ctx context.Context, cfg config.Config, files *service.Files, tokens 
 			ImageBaseURL:   cfg.ImageBaseURL,
 			VideoBaseURL:   cfg.VideoBaseURL,
 			CORSOrigins:    cfg.CORSOrigins,
+			TrustedProxies: cfg.TrustedProxies,
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       cfg.RequestTimeout,
@@ -228,6 +268,19 @@ func runPassword(stdin io.Reader, stdout, stderr io.Writer) error {
 	}
 	fmt.Fprintln(stderr, "Salin baris berikut ke .env, termasuk kutip tunggalnya:")
 	fmt.Fprintf(stdout, "ARCDN_PANEL_PASSWORD_HASH='%s'\n", hash)
+	return nil
+}
+
+// runBackupKey hanya menampilkan kunci. Tidak ada yang disimpan ke disk.
+func runBackupKey(stdout, stderr io.Writer) error {
+	identity, recipient, err := backup.GenerateKey()
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(stderr, "KUNCI RAHASIA. Simpan di luar VPS, misalnya di password manager. Tanpa ini backup tidak bisa dibuka:")
+	fmt.Fprintln(stdout, identity)
+	fmt.Fprintln(stderr, "\nKunci publik. Taruh baris ini di konfigurasi server:")
+	fmt.Fprintf(stdout, "ARCDN_BACKUP_RECIPIENT=%s\n", recipient)
 	return nil
 }
 

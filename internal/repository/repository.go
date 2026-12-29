@@ -26,15 +26,13 @@ type Repository struct {
 
 // Open membuka database di path dan menjalankan migrasi yang belum diterapkan.
 func Open(ctx context.Context, path string) (*Repository, error) {
-	dsn := url.URL{Scheme: "file", Path: path, RawQuery: url.Values{
-		"_busy_timeout": {"5000"},
+	db, err := openDB(path, url.Values{
 		"_foreign_keys": {"on"},
 		"_journal_mode": {"WAL"},
 		"_txlock":       {"immediate"},
-	}.Encode()}
-	db, err := sql.Open("sqlite", dsn.String())
+	})
 	if err != nil {
-		return nil, fmt.Errorf("membuka database: %w", err)
+		return nil, err
 	}
 	r := &Repository{db: db}
 	if err := r.migrate(ctx); err != nil {
@@ -42,6 +40,16 @@ func Open(ctx context.Context, path string) (*Repository, error) {
 		return nil, fmt.Errorf("migrasi database: %w", err)
 	}
 	return r, nil
+}
+
+func openDB(path string, options url.Values) (*sql.DB, error) {
+	options.Set("_busy_timeout", "5000")
+	dsn := url.URL{Scheme: "file", Path: path, RawQuery: options.Encode()}
+	db, err := sql.Open("sqlite", dsn.String())
+	if err != nil {
+		return nil, fmt.Errorf("membuka database: %w", err)
+	}
+	return db, nil
 }
 
 func (r *Repository) Close() error { return r.db.Close() }

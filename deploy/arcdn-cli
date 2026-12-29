@@ -1,0 +1,8 @@
+#!/bin/sh
+# Menjalankan perintah arcdn dengan user dan konfigurasi yang sama seperti server.
+# Dipasang sebagai /usr/local/bin/arcdn. Contoh: sudo arcdn token list
+exec systemd-run --quiet --pipe --wait --collect --service-type=exec \
+	-p User=arcdn -p Group=arcdn -p UMask=0077 \
+	-p StateDirectory=arcdn -p StateDirectoryMode=0700 \
+	-p EnvironmentFile=/etc/arcdn/arcdn.env \
+	-- "${ARCDN_BIN:-/opt/arcdn/arcdn}" "$@"

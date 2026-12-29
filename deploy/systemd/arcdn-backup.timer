@@ -1,0 +1,11 @@
+[Unit]
+Description=Backup harian database AR CDN
+
+[Timer]
+OnCalendar=*-*-* 02:17:00
+RandomizedDelaySec=15min
+# Dijalankan menyusul kalau VPS mati pada jam itu.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

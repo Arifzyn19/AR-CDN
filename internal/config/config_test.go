@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Arifzyn19/AR-CDN/internal/backup"
 )
 
 const testHash = "$2a$04$sCJQ9LHnQ6sZVMvHSRL9KOzaJ0eZLDW4M8y2BR9P0Wq8KyF/mYxcq"
@@ -102,6 +104,33 @@ func TestPublicURLConfig(t *testing.T) {
 	} {
 		if _, err := load(bad[0], bad[1]); err == nil || !strings.Contains(err.Error(), bad[0]) {
 			t.Errorf("%s=%q: %v", bad[0], bad[1], err)
+		}
+	}
+}
+
+func TestProxyAndBackupConfig(t *testing.T) {
+	_, recipient, err := backup.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	load := func(name, value string) (Config, error) {
+		return Load(env(map[string]string{"ARCDN_DATA_DIR": dir, name: value}))
+	}
+	cfg, err := load("ARCDN_TRUSTED_PROXIES", "127.0.0.1, ::1,10.0.0.0/8")
+	if err != nil || fmt.Sprint(cfg.TrustedProxies) != "[127.0.0.1/32 ::1/128 10.0.0.0/8]" || cfg.BackupKeep != 14 {
+		t.Errorf("%v %d, %v", cfg.TrustedProxies, cfg.BackupKeep, err)
+	}
+	if cfg, err := load("ARCDN_BACKUP_RECIPIENT", recipient); err != nil || cfg.BackupRecipient != recipient {
+		t.Errorf("kunci publik ditolak: %v", err)
+	}
+	for _, bad := range [][2]string{
+		{"ARCDN_TRUSTED_PROXIES", "localhost"}, {"ARCDN_TRUSTED_PROXIES", "0.0.0.0/0"}, {"ARCDN_TRUSTED_PROXIES", "127.0.0.1,"},
+		{"ARCDN_BACKUP_KEEP", "0"}, {"ARCDN_BACKUP_RECIPIENT", "AGE-SECRET-KEY-PQ-1SALAHTEMPEL"},
+	} {
+		_, err := load(bad[0], bad[1])
+		if err == nil || !strings.Contains(err.Error(), bad[0]) || strings.Contains(err.Error(), "SALAHTEMPEL") {
+			t.Errorf("%v: %v", bad, err)
 		}
 	}
 }

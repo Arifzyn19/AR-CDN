@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"math"
 	"net"
+	"net/netip"
 	"net/url"
 	"path/filepath"
 	"regexp"
@@ -15,6 +16,8 @@ import (
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
+
+	"github.com/Arifzyn19/AR-CDN/internal/backup"
 )
 
 const bytesPerMB = 1 << 20
@@ -57,6 +60,7 @@ type Config struct {
 	UploadTimeout   time.Duration
 	ShutdownTimeout time.Duration
 	LogLevel        slog.Level
+	TrustedProxies  []netip.Prefix
 	PasswordHash    Secret // hash bcrypt untuk login panel
 	ImageBaseURL    string
 	VideoBaseURL    string
@@ -64,11 +68,14 @@ type Config struct {
 	CacheMaxSize    int64    // byte
 	StorageDriver   string   // driver untuk file baru
 	Telegram        Telegram
+	BackupRecipient string // kunci publik, kosong kalau backup belum disiapkan
+	BackupKeep      int
 }
 
 func (c Config) DatabasePath() string { return filepath.Join(c.DataDir, "arcdn.db") }
 func (c Config) TempDir() string      { return filepath.Join(c.DataDir, "tmp") }
 func (c Config) CacheDir() string     { return filepath.Join(c.DataDir, "cache") }
+func (c Config) BackupDir() string    { return filepath.Join(c.DataDir, "backups") }
 func (c Config) StorageDir() string   { return filepath.Join(c.DataDir, "storage") }
 
 // Load membaca konfigurasi lewat getenv, biasanya os.Getenv. Semua masalah
@@ -100,6 +107,27 @@ func Load(getenv func(string) string) (Config, error) {
 	if _, _, err := net.SplitHostPort(cfg.Addr); err != nil {
 		errs = append(errs, errors.New("ARCDN_ADDR harus berformat host:port, misalnya 127.0.0.1:8080"))
 	}
+
+	if raw := getenv("ARCDN_TRUSTED_PROXIES"); raw != "" {
+		for item := range strings.SplitSeq(raw, ",") {
+			prefix, ok := parsePrefix(strings.TrimSpace(item))
+			if !ok {
+				errs = append(errs, errors.New("ARCDN_TRUSTED_PROXIES harus berupa daftar IP atau CIDR dipisah koma, misalnya 127.0.0.1"))
+				break
+			}
+			cfg.TrustedProxies = append(cfg.TrustedProxies, prefix)
+		}
+	}
+
+	cfg.BackupRecipient = getenv("ARCDN_BACKUP_RECIPIENT")
+	if cfg.BackupRecipient != "" && !backup.ValidRecipient(cfg.BackupRecipient) {
+		errs = append(errs, errors.New("ARCDN_BACKUP_RECIPIENT formatnya salah. Isi dengan kunci publik dari \"arcdn backup key\", bukan kunci rahasianya"))
+	}
+	keep, err := strconv.Atoi(value("ARCDN_BACKUP_KEEP", "14"))
+	if err != nil || keep < 1 {
+		errs = append(errs, errors.New("ARCDN_BACKUP_KEEP harus berupa bilangan bulat positif"))
+	}
+	cfg.BackupKeep = keep
 
 	if dir := getenv("ARCDN_DATA_DIR"); dir == "" {
 		errs = append(errs, errors.New("ARCDN_DATA_DIR wajib diisi"))
@@ -190,6 +218,17 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, errors.Join(errs...)
 	}
 	return cfg, nil
+}
+
+// parsePrefix menerima satu IP atau CIDR. Rentang yang mencakup semua alamat
+// ditolak, karena sama saja dengan mempercayai siapa pun.
+func parsePrefix(raw string) (netip.Prefix, bool) {
+	if addr, err := netip.ParseAddr(raw); err == nil && addr.Zone() == "" {
+		addr = addr.Unmap()
+		return netip.PrefixFrom(addr, addr.BitLen()), true
+	}
+	prefix, err := netip.ParsePrefix(raw)
+	return prefix, err == nil && prefix.Bits() > 0
 }
 
 // parseOrigin menerima skema dan host saja. Hasilnya huruf kecil tanpa garis

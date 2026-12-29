@@ -172,3 +172,69 @@ func TestPasswordCommand(t *testing.T) {
 		}
 	}
 }
+
+func TestRestoredDatabaseOpensOldFiles(t *testing.T) {
+	srv := telegramtest.New()
+	defer srv.Close()
+	original := telegramAPIURL
+	telegramAPIURL = srv.URL
+	defer func() { telegramAPIURL = original }()
+
+	env := map[string]string{
+		"ARCDN_PANEL_PASSWORD_HASH": testHash, "ARCDN_IMAGE_BASE_URL": "http://img.test", "ARCDN_VIDEO_BASE_URL": "http://vid.test",
+		"ARCDN_DATA_DIR": t.TempDir(), "ARCDN_STORAGE_DRIVER": "telegram",
+		"ARCDN_TELEGRAM_BOT_TOKEN": telegramtest.Token, "ARCDN_TELEGRAM_CHANNEL_ID": strconv.Itoa(telegramtest.ChannelID),
+		"ARCDN_TELEGRAM_SEND_INTERVAL": "1ms",
+	}
+	getenv := func(k string) string { return env[k] }
+	ctx := t.Context()
+	cli := func(stdin string, args ...string) (string, error) {
+		var out bytes.Buffer
+		err := run(ctx, args, getenv, strings.NewReader(stdin), &out, io.Discard)
+		return strings.TrimSpace(out.String()), err
+	}
+
+	if out, err := cli("", "config"); err != nil || !strings.Contains(out, "ARCDN_ADDR=127.0.0.1:8080\nARCDN_DATA_DIR=/") {
+		t.Fatalf("config: %q, %v", out, err)
+	}
+	if _, err := cli("", "backup"); err == nil || !strings.Contains(err.Error(), "ARCDN_BACKUP_RECIPIENT") {
+		t.Fatalf("backup tanpa kunci: %v", err)
+	}
+	keys, err := cli("", "backup", "key")
+	identity, public, ok := strings.Cut(keys, "\nARCDN_BACKUP_RECIPIENT=")
+	if err != nil || !ok {
+		t.Fatalf("backup key: %v", err)
+	}
+	env["ARCDN_BACKUP_RECIPIENT"] = public
+
+	cfg, err := config.Load(getenv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo, err := repository.Open(ctx, cfg.DatabasePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	files, closeStorage, err := openFiles(cfg, repo, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeStorage()
+	f, _, err := files.Upload(ctx, "lama.png", 0, strings.NewReader("\x89PNG\r\n\x1a\nisi file lama"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	path, err := cli("", "backup")
+	if err != nil {
+		t.Fatal(err)
+	}
+	env["ARCDN_DATA_DIR"] = t.TempDir()
+	if out, err := cli(identity, "restore", path); err != nil {
+		t.Fatalf("restore: %q, %v", out, err)
+	}
+	if out, err := cli("", "verify", f.PublicID); err != nil || !strings.Contains(out, "OK ") {
+		t.Fatalf("file lama tidak bisa dibuka: %q, %v", out, err)
+	}
+}

@@ -3,12 +3,14 @@ module github.com/Arifzyn19/AR-CDN
 go 1.27.0
 
 require (
+	filippo.io/age v1.4.0
 	github.com/go-chi/chi/v5 v5.5.0
 	golang.org/x/crypto v0.62.0
 	modernc.org/sqlite v1.64.0
 )
 
 require (
+	filippo.io/hpke v0.4.0 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/mattn/go-isatty v0.0.24 // indirect

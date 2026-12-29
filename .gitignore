@@ -5,6 +5,7 @@
 
 # Data aplikasi
 /data/
+/uji-restore/
 
 # Hasil build dan test
 /bin/

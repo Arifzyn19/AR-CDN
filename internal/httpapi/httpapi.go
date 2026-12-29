@@ -10,6 +10,7 @@ import (
 	"mime"
 	"mime/multipart"
 	"net/http"
+	"net/netip"
 	"os"
 	"strconv"
 	"time"
@@ -40,6 +41,7 @@ type Options struct {
 	ImageBaseURL   string // tanpa garis miring di akhir
 	VideoBaseURL   string
 	CORSOrigins    []string
+	TrustedProxies []netip.Prefix // boleh menyebut IP asli pengunjung
 }
 
 type api struct {
@@ -51,7 +53,7 @@ type api struct {
 func New(opts Options) http.Handler {
 	a := &api{Options: opts, limiter: newLoginLimiter()}
 	r := chi.NewRouter()
-	r.Use(requestID, a.logRequests, a.recoverPanics)
+	r.Use(realIP(a.TrustedProxies), requestID, a.logRequests, a.recoverPanics)
 	r.NotFound(func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusNotFound, "not_found", "Alamat tidak ditemukan.")
 	})

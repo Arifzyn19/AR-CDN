@@ -1,0 +1,51 @@
+[Unit]
+Description=AR CDN
+Wants=network-online.target
+After=network-online.target
+# Tidak pernah menyerah mencoba lagi, misalnya saat disk sempat penuh.
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+User=arcdn
+Group=arcdn
+ExecStart=/opt/arcdn/arcdn serve
+# Dibaca systemd sebagai root, jadi user arcdn tidak perlu izin membaca filenya.
+EnvironmentFile=/etc/arcdn/arcdn.env
+Restart=always
+RestartSec=3
+# Harus lebih lama dari ARCDN_SHUTDOWN_TIMEOUT.
+TimeoutStopSec=45
+
+# Satu-satunya folder yang boleh ditulis: /var/lib/arcdn.
+StateDirectory=arcdn
+StateDirectoryMode=0700
+UMask=0077
+ProtectSystem=strict
+ProtectHome=true
+TemporaryFileSystem=/tmp:ro /var/tmp:ro
+# SQLite kadang butuh file sementara.
+Environment=SQLITE_TMPDIR=/var/lib/arcdn
+PrivateDevices=true
+
+NoNewPrivileges=true
+CapabilityBoundingSet=
+LockPersonality=true
+MemoryDenyWriteExecute=true
+ProtectClock=true
+ProtectControlGroups=true
+ProtectHostname=true
+ProtectKernelLogs=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+ProtectProc=invisible
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target
