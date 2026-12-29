@@ -33,8 +33,8 @@ Langkah lengkap: [docs/pasang-di-vps.md](docs/pasang-di-vps.md), lalu [README](R
 
 Sampai sekarang baru diuji dengan Telegram tiruan dan emulasi HP.
 
-- [ ] Upload gambar kecil, lalu video di atas 19 MB (terbagi menjadi beberapa pesan di channel)
-- [ ] Hapus file lewat panel, pesannya hilang dari channel
+- [x] Upload gambar kecil, lalu video di atas 19 MB (terbagi menjadi beberapa pesan di channel)
+- [x] Hapus file lewat panel, pesannya hilang dari channel
 - [ ] Upload 10 file sekaligus dari HP asli, salin semua URL
 - [ ] Putar dan geser video dari HP asli
 - [ ] URL gambar yang dibuka dua kali menampilkan header `cf-cache-status: HIT`
@@ -45,8 +45,8 @@ Langkah lengkap: [README](README.md#backup).
 
 - [ ] Kunci rahasia tersimpan di luar VPS
 - [ ] Salinan `arcdn.env` tersimpan di luar VPS
-- [ ] Backup pertama sampai di tujuan luar, lalu timer diaktifkan
-- [ ] Uji restore berhasil
+- [x] Backup pertama sampai di tujuan luar, lalu timer diaktifkan
+- [x] Uji restore berhasil
 
 ## Keputusan pemilik
 
@@ -59,5 +59,5 @@ Langkah lengkap: [README](README.md#backup).
 Prompt aslinya ada di [docs/phase-berikutnya.md](docs/phase-berikutnya.md). Mulai Phase 7 setelah pemasangan dan backup beres.
 
 - [x] Phase 6: salinan kedua di S3, R2, atau B2. Menggantikan rencana Discord, karena ketentuan Discord tidak menjamin penyimpanan file
-- [ ] Phase 6: pasang di VPS, buat bucket dan kuncinya, lalu uji dengan layanan asli
+- [x] Phase 6: terpasang di VPS dengan Cloudflare R2, file lama sudah disalin
 - [ ] Phase 7 (opsional): optimasi gambar. Tunggu pilihan pemilik soal libvips sebelum menulis kode
