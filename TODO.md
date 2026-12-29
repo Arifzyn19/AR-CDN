@@ -1,6 +1,6 @@
 # TODO
 
-Phase 0 sampai 5 selesai di branch `claude/wonderful-pasteur-f7qbbg`. Aplikasi belum dipasang di VPS.
+Phase 0 sampai 5 selesai dan sudah digabung ke `main`. Aplikasi terpasang di VPS sejak 2026-12-29, dengan satu domain untuk panel, gambar, dan video.
 
 ## Catatan untuk Claude
 
@@ -21,12 +21,12 @@ Phase 0 sampai 5 selesai di branch `claude/wonderful-pasteur-f7qbbg`. Aplikasi b
 
 Langkah lengkap: [docs/pasang-di-vps.md](docs/pasang-di-vps.md), lalu [README](README.md#instalasi-di-vps).
 
-- [ ] Pasang alat, clone repo, `make build`
-- [ ] README langkah 1: tiga record DNS, semuanya DNS only dulu
-- [ ] README langkah 3: user, konfigurasi, unit systemd
-- [ ] README langkah 4: `deploy.sh`, lalu `systemctl enable arcdn`
-- [ ] README langkah 5: sertifikat, Nginx, proxy Cloudflare untuk `img`
-- [ ] README langkah 6: `/healthz` menjawab 200
+- [x] Pasang alat, clone repo, `make build`
+- [x] README langkah 1: DNS. Dipakai satu record A `cdn` (DNS only), bukan tiga subdomain
+- [x] README langkah 3: user, konfigurasi, unit systemd
+- [x] README langkah 4: `deploy.sh`, lalu `systemctl enable arcdn`
+- [x] README langkah 5: sertifikat dan Nginx untuk satu domain. Tanpa proxy Cloudflare
+- [x] README langkah 6: `/healthz` menjawab 200
 - [ ] Reboot VPS, panel terbuka lagi
 
 ## Uji dengan layanan asli
@@ -51,7 +51,7 @@ Langkah lengkap: [README](README.md#backup).
 ## Keputusan pemilik
 
 - [ ] Terima MOV dan HEIC dari iPhone? Sekarang ditolak sesuai CLAUDE.md
-- [ ] Gabungkan branch ini ke `main`? `main` masih berisi aplikasi Node lama
+- [x] Gabungkan branch phase 0 sampai 5 ke `main`
 - [ ] Tag versi lama: `git tag -a v2.1.0 cdd3f8c -m "AR CDN 2.1.0" && git push origin v2.1.0`
 
 ## Phase berikutnya
