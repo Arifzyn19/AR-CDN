@@ -1,0 +1,90 @@
+@import 'tailwindcss';
+
+@font-face {
+  font-family: 'Inter';
+  src: url('@fontsource-variable/inter/files/inter-latin-wght-normal.woff2') format('woff2');
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+@theme {
+  --color-*: initial;
+  --color-white: #fff;
+  --color-ink: #0a0a0a;
+  --color-mute: #636363;
+  --color-line: #dedede;
+  --color-soft: #f3f3f3;
+  --font-sans: 'Inter', system-ui, sans-serif;
+  --default-transition-duration: 120ms;
+}
+
+@layer base {
+  html {
+    color-scheme: light;
+    -webkit-tap-highlight-color: transparent;
+  }
+  body {
+    @apply bg-white text-ink;
+  }
+  button,
+  select,
+  label[data-button] {
+    cursor: pointer;
+  }
+  button:disabled {
+    cursor: not-allowed;
+  }
+  /* iOS memperbesar halaman kalau teks input di bawah 16px. */
+  input,
+  select {
+    font-size: 16px;
+  }
+  :focus-visible {
+    outline: 2px solid var(--color-ink);
+    outline-offset: 2px;
+  }
+  dialog {
+    margin: auto;
+    max-width: none;
+    max-height: none;
+  }
+  dialog::backdrop {
+    background: rgb(10 10 10 / 0.5);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  dialog[open],
+  .appear {
+    animation: appear 140ms ease-out;
+  }
+  .pulse {
+    animation: pulse 1.4s ease-in-out infinite;
+  }
+  .spin {
+    animation: spin 0.9s linear infinite;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+  }
+}
+
+@keyframes appear {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+@keyframes pulse {
+  50% {
+    opacity: 0.45;
+  }
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}

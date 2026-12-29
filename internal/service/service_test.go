@@ -102,7 +102,7 @@ func TestUploadLimits(t *testing.T) {
 		{"html", "<html></html>", domain.ErrUnsupportedType},
 	}
 	for _, tt := range tests {
-		if _, _, err := files.Upload(context.Background(), "a.png", strings.NewReader(tt.body)); !errors.Is(err, tt.want) {
+		if _, _, err := files.Upload(context.Background(), "a.png", 0, strings.NewReader(tt.body)); !errors.Is(err, tt.want) {
 			t.Errorf("%s: error = %v", tt.name, err)
 		}
 	}
@@ -114,7 +114,7 @@ func TestUploadLimits(t *testing.T) {
 func TestUploadStorageFailureLeavesNothing(t *testing.T) {
 	files, d, _ := setup(t)
 	d.saveErr = errors.New("storage mati")
-	if _, _, err := files.Upload(context.Background(), "a", strings.NewReader(png)); !errors.Is(err, d.saveErr) {
+	if _, _, err := files.Upload(context.Background(), "a", 0, strings.NewReader(png)); !errors.Is(err, d.saveErr) {
 		t.Fatalf("error = %v", err)
 	}
 	if _, total, _ := files.List(context.Background(), domain.FileQuery{Limit: 1}); total != 0 {
@@ -125,7 +125,7 @@ func TestUploadStorageFailureLeavesNothing(t *testing.T) {
 func TestUploadDatabaseFailureRemovesStoredContent(t *testing.T) {
 	files, d, repo := setup(t)
 	d.afterSave = func() { repo.Close() }
-	if _, _, err := files.Upload(context.Background(), "a", strings.NewReader(png)); err == nil {
+	if _, _, err := files.Upload(context.Background(), "a", 0, strings.NewReader(png)); err == nil {
 		t.Fatal("seharusnya gagal")
 	}
 	if len(d.data) != 0 {
@@ -137,7 +137,7 @@ func TestUploadIsRecordedWhenClientLeavesAfterSave(t *testing.T) {
 	files, d, _ := setup(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	d.afterSave = cancel
-	if _, created, err := files.Upload(ctx, "a", strings.NewReader(png)); err != nil || !created {
+	if _, created, err := files.Upload(ctx, "a", 0, strings.NewReader(png)); err != nil || !created {
 		t.Fatalf("created %v, error %v", created, err)
 	}
 }
@@ -150,7 +150,7 @@ func TestConcurrentIdenticalUploads(t *testing.T) {
 	var wg sync.WaitGroup
 	for i := range n {
 		wg.Go(func() {
-			f, c, err := files.Upload(context.Background(), "a", strings.NewReader(png))
+			f, c, err := files.Upload(context.Background(), "a", 0, strings.NewReader(png))
 			if err != nil {
 				t.Error(err)
 			}
@@ -175,7 +175,7 @@ func TestConcurrentIdenticalUploads(t *testing.T) {
 func TestDeleteCanBeRetriedAfterStorageFailure(t *testing.T) {
 	files, d, _ := setup(t)
 	ctx := context.Background()
-	old, _, err := files.Upload(ctx, "a", strings.NewReader(png))
+	old, _, err := files.Upload(ctx, "a", 0, strings.NewReader(png))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,7 +186,7 @@ func TestDeleteCanBeRetriedAfterStorageFailure(t *testing.T) {
 	if _, err := files.Get(ctx, old.PublicID); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("file masih terlihat: %v", err)
 	}
-	fresh, created, err := files.Upload(ctx, "a", strings.NewReader(png))
+	fresh, created, err := files.Upload(ctx, "a", 0, strings.NewReader(png))
 	if err != nil || !created || fresh.PublicID == old.PublicID {
 		t.Fatalf("upload ulang: created %v, error %v", created, err)
 	}
@@ -264,7 +264,7 @@ func TestTokens(t *testing.T) {
 func TestPermanentDeleteFailureIsKeptForReview(t *testing.T) {
 	files, d, _ := setup(t)
 	ctx := context.Background()
-	f, _, err := files.Upload(ctx, "a", strings.NewReader(png))
+	f, _, err := files.Upload(ctx, "a", 0, strings.NewReader(png))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -298,7 +298,7 @@ func TestFailedRollbackIsKeptForReview(t *testing.T) {
 	files, d, _ := setup(t)
 	ctx := context.Background()
 	d.saveErr = &storage.LeftoverError{Parts: []domain.Part{{Size: 1, SHA256: "x", Metadata: []byte(`{}`)}}, Err: errors.New("putus")}
-	if _, _, err := files.Upload(ctx, "a", strings.NewReader(png)); err == nil {
+	if _, _, err := files.Upload(ctx, "a", 0, strings.NewReader(png)); err == nil {
 		t.Fatal("seharusnya gagal")
 	}
 	list, _ := files.ListLeftovers(ctx)
@@ -316,7 +316,7 @@ func TestFailedRollbackIsKeptForReview(t *testing.T) {
 func TestVerifyDetectsCorruption(t *testing.T) {
 	files, d, _ := setup(t)
 	ctx := context.Background()
-	f, _, err := files.Upload(ctx, "a", strings.NewReader(png))
+	f, _, err := files.Upload(ctx, "a", 0, strings.NewReader(png))
 	if err != nil {
 		t.Fatal(err)
 	}

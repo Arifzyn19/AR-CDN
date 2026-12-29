@@ -37,7 +37,7 @@ func TestOpenUsesWALAndMigratesOnce(t *testing.T) {
 	if err := r.db.QueryRow(`PRAGMA foreign_keys`).Scan(&fk); err != nil || fk != 1 {
 		t.Fatalf("foreign_keys = %d, %v", fk, err)
 	}
-	if err := r.db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 2 {
+	if err := r.db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 3 {
 		t.Fatalf("user_version = %d, %v", version, err)
 	}
 	ctx := context.Background()
@@ -84,7 +84,7 @@ func TestMigrationKeepsPhase1Data(t *testing.T) {
 	if err := r.CreateFile(ctx, file("a", "a.png", "h"), domain.Replica{Driver: "local"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.db.Exec(`DROP TABLE storage_leftovers; PRAGMA user_version = 1`); err != nil {
+	if _, err := r.db.Exec(`DROP TABLE storage_leftovers; DROP TABLE sessions; PRAGMA user_version = 1`); err != nil {
 		t.Fatal(err)
 	}
 	r = open(t, path)

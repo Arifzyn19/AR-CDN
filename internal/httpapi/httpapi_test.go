@@ -96,8 +96,8 @@ type response struct {
 	status int
 	header http.Header
 	File   struct {
-		ID, Name, MIME, SHA256, URL string
-		Size                        int64
+		ID, Name, MIME, SHA256, URL, Folder string
+		Size                                int64
 	}
 	Files       []struct{ ID, Name string }
 	Total       int

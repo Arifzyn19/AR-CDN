@@ -2,6 +2,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"flag"
@@ -23,6 +24,7 @@ import (
 	"github.com/Arifzyn19/AR-CDN/internal/config"
 	"github.com/Arifzyn19/AR-CDN/internal/domain"
 	"github.com/Arifzyn19/AR-CDN/internal/httpapi"
+	"github.com/Arifzyn19/AR-CDN/internal/panel"
 	"github.com/Arifzyn19/AR-CDN/internal/repository"
 	"github.com/Arifzyn19/AR-CDN/internal/service"
 	"github.com/Arifzyn19/AR-CDN/internal/storage"
@@ -35,6 +37,7 @@ const usage = `Pemakaian:
   arcdn token create -name NAMA    Membuat API token
   arcdn token list                 Menampilkan daftar API token
   arcdn token revoke ID            Mencabut API token
+  arcdn password                   Membuat hash password panel dari stdin
   arcdn verify ID...               Mengunduh file dari storage dan mencocokkan hash
   arcdn review list                Menampilkan sisa file di storage yang gagal dihapus
   arcdn review retry               Mencoba menghapus lagi semua sisa itu
@@ -50,7 +53,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	err := run(ctx, os.Args[1:], os.Getenv, os.Stdout, os.Stderr)
+	err := run(ctx, os.Args[1:], os.Getenv, os.Stdin, os.Stdout, os.Stderr)
 	switch {
 	case err == nil, errors.Is(err, flag.ErrHelp):
 	case errors.Is(err, errUsage):
@@ -62,7 +65,10 @@ func main() {
 	}
 }
 
-func run(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer) error {
+func run(ctx context.Context, args []string, getenv func(string) string, stdin io.Reader, stdout, stderr io.Writer) error {
+	if len(args) == 1 && args[0] == "password" {
+		return runPassword(stdin, stdout, stderr)
+	}
 	if len(args) == 0 || !slices.Contains([]string{"serve", "token", "verify", "review"}, args[0]) {
 		return errUsage
 	}
@@ -100,7 +106,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 	if len(args) > 1 {
 		return errUsage
 	}
-	return serve(ctx, cfg, files, tokens, log)
+	return serve(ctx, cfg, files, tokens, service.NewSessions(repo, cfg.PasswordHash.Reveal()), log)
 }
 
 // openFiles menyiapkan semua driver yang dikonfigurasi. Driver yang bukan utama
@@ -139,7 +145,7 @@ func openFiles(cfg config.Config, repo *repository.Repository, log *slog.Logger)
 	return files, closeStorage, nil
 }
 
-func serve(ctx context.Context, cfg config.Config, files *service.Files, tokens *service.Tokens, log *slog.Logger) error {
+func serve(ctx context.Context, cfg config.Config, files *service.Files, tokens *service.Tokens, sessions *service.Sessions, log *slog.Logger) error {
 	// Port diambil dulu, supaya proses kedua gagal di sini dan tidak sempat
 	// menghapus file sementara milik server yang sedang berjalan.
 	listener, err := net.Listen("tcp", cfg.Addr)
@@ -162,6 +168,8 @@ func serve(ctx context.Context, cfg config.Config, files *service.Files, tokens 
 		Handler: httpapi.New(httpapi.Options{
 			Files:          files,
 			Tokens:         tokens,
+			Sessions:       sessions,
+			Panel:          panel.Handler(cfg.ImageBaseURL, cfg.VideoBaseURL),
 			Log:            log,
 			MaxFileSize:    cfg.MaxFileSize,
 			RequestTimeout: cfg.RequestTimeout,
@@ -203,6 +211,23 @@ func serve(ctx context.Context, cfg config.Config, files *service.Files, tokens 
 		srv.Close()
 		return fmt.Errorf("masih ada request saat batas waktu berhenti habis: %w", err)
 	}
+	return nil
+}
+
+// runPassword membaca password dari stdin, supaya tidak tercatat di riwayat shell
+// atau daftar proses.
+func runPassword(stdin io.Reader, stdout, stderr io.Writer) error {
+	fmt.Fprintln(stderr, "Ketik password panel, lalu tekan Enter. Password akan terlihat di layar.")
+	line, err := bufio.NewReader(io.LimitReader(stdin, 1024)).ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return fmt.Errorf("membaca password: %w", err)
+	}
+	hash, err := service.HashPassword(strings.TrimRight(line, "\r\n"))
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(stderr, "Salin baris berikut ke .env, termasuk kutip tunggalnya:")
+	fmt.Fprintf(stdout, "ARCDN_PANEL_PASSWORD_HASH='%s'\n", hash)
 	return nil
 }
 

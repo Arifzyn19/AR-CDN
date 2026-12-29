@@ -79,14 +79,50 @@ func withTimeout(d time.Duration) func(http.Handler) http.Handler {
 	}
 }
 
-func (a *api) authenticate(next http.Handler) http.Handler {
+// rejectCrossOrigin menahan CSRF: request browser yang mengubah data hanya
+// diterima dari halaman panel sendiri. Subdomain lain pun ditolak.
+func (a *api) rejectCrossOrigin(next http.Handler) http.Handler {
+	var protection http.CrossOriginProtection
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		scheme, token, ok := strings.Cut(r.Header.Get("Authorization"), " ")
+		if err := protection.Check(r); err != nil {
+			writeError(w, r, http.StatusForbidden, "cross_origin", "Request dari situs lain ditolak.")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// authenticate menerima API token atau sesi panel. Kalau header Authorization
+// ada, hanya itu yang diperiksa.
+func (a *api) authenticate(next http.Handler) http.Handler {
+	withSession := a.requireSession(next)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		header := r.Header.Get("Authorization")
+		if header == "" {
+			withSession.ServeHTTP(w, r)
+			return
+		}
+		scheme, token, ok := strings.Cut(header, " ")
 		if !ok || !strings.EqualFold(scheme, "Bearer") {
 			a.fail(w, r, domain.ErrUnauthorized)
 			return
 		}
 		if err := a.Tokens.Verify(r.Context(), strings.TrimSpace(token)); err != nil {
+			a.fail(w, r, err)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (a *api) requireSession(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cookie, err := r.Cookie(sessionCookie)
+		if err != nil {
+			a.fail(w, r, domain.ErrUnauthorized)
+			return
+		}
+		if err := a.Sessions.Verify(r.Context(), cookie.Value); err != nil {
 			a.fail(w, r, err)
 			return
 		}

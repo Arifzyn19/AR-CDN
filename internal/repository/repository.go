@@ -94,13 +94,13 @@ func (r *Repository) inTx(ctx context.Context, fn func(*sql.Tx) error) error {
 
 const selectFile = `
 	SELECT f.id, f.public_id, f.name, f.mime, f.size, f.sha256,
-	       COALESCE(d.name, ''), f.status, f.created_at
+	       COALESCE(d.id, 0), COALESCE(d.name, ''), f.status, f.created_at
 	FROM files f LEFT JOIN folders d ON d.id = f.folder_id `
 
 func scanFile(row interface{ Scan(...any) error }) (domain.File, error) {
 	var f domain.File
 	var created int64
-	err := row.Scan(&f.ID, &f.PublicID, &f.Name, &f.MIME, &f.Size, &f.SHA256, &f.Folder, &f.Status, &created)
+	err := row.Scan(&f.ID, &f.PublicID, &f.Name, &f.MIME, &f.Size, &f.SHA256, &f.FolderID, &f.Folder, &f.Status, &created)
 	if errors.Is(err, sql.ErrNoRows) {
 		return f, domain.ErrNotFound
 	}
@@ -125,8 +125,9 @@ func (r *Repository) CreateFile(ctx context.Context, f domain.File, replica doma
 		}
 		created := f.CreatedAt.UnixMilli()
 		res, err := tx.ExecContext(ctx,
-			`INSERT INTO files (public_id, name, mime, size, sha256, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-			f.PublicID, f.Name, f.MIME, f.Size, f.SHA256, string(f.Status), created)
+			`INSERT INTO files (public_id, name, mime, size, sha256, folder_id, status, created_at)
+			 VALUES (?, ?, ?, ?, ?, (SELECT id FROM folders WHERE id = ?), ?, ?)`,
+			f.PublicID, f.Name, f.MIME, f.Size, f.SHA256, f.FolderID, string(f.Status), created)
 		if err != nil {
 			return err
 		}
@@ -168,15 +169,24 @@ func (r *Repository) ReadyFileByHash(ctx context.Context, sha256 string) (domain
 // ListFiles mengembalikan file aktif dari yang terbaru, beserta jumlah total
 // yang cocok dengan pencarian.
 func (r *Repository) ListFiles(ctx context.Context, q domain.FileQuery) ([]domain.File, int, error) {
+	folder := q.Folder
+	if folder == domain.NoFolder {
+		folder = 0
+	}
 	pattern := "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(q.Search) + "%"
-	const where = `WHERE f.status = 'ready' AND f.name LIKE ? ESCAPE '\' `
+	where := `WHERE f.status = 'ready' AND f.name LIKE ? ESCAPE '\' AND f.mime LIKE ? `
+	args := []any{pattern, q.Kind + "%"}
+	if q.Folder != 0 {
+		where += `AND COALESCE(f.folder_id, 0) = ? `
+		args = append(args, folder)
+	}
 
 	var total int
-	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM files f `+where, pattern).Scan(&total); err != nil {
+	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM files f `+where, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 	rows, err := r.db.QueryContext(ctx,
-		selectFile+where+`ORDER BY f.id DESC LIMIT ? OFFSET ?`, pattern, q.Limit, q.Offset)
+		selectFile+where+`ORDER BY f.id DESC LIMIT ? OFFSET ?`, append(args, q.Limit, q.Offset)...)
 	if err != nil {
 		return nil, 0, err
 	}

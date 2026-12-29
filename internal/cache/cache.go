@@ -233,6 +233,13 @@ func (c *Cache) download(ctx context.Context, size int64, wantHash string, open 
 	return tmp.Name(), nil
 }
 
+// Usage mengembalikan pemakaian dan batas dalam byte, serta jumlah file.
+func (c *Cache) Usage() (used, limit int64, files int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.size, c.maxSize, c.recent.Len()
+}
+
 // Remove membuang satu file dari cache, termasuk yang sedang diambil.
 func (c *Cache) Remove(key string) {
 	c.mu.Lock()

@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"strings"
 	"time"
 
@@ -24,9 +23,8 @@ func NewTokens(repo *repository.Repository) *Tokens { return &Tokens{repo: repo}
 // Create membuat token baru. secret hanya tersedia di sini; yang disimpan cuma
 // hash-nya.
 func (s *Tokens) Create(ctx context.Context, name string) (id int64, secret string, err error) {
-	name = strings.TrimSpace(name)
-	if name == "" {
-		return 0, "", errors.New("nama token wajib diisi")
+	if name, err = cleanLabel(name); err != nil {
+		return 0, "", err
 	}
 	secret = tokenPrefix + strings.ToLower(rand.Text()+rand.Text())
 	id, err = s.repo.CreateToken(ctx, name, hashToken(secret), time.Now())

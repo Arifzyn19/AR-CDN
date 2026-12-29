@@ -16,3 +16,8 @@
 .idea/
 .DS_Store
 Thumbs.db
+
+# Hasil build panel. .gitkeep dibutuhkan supaya kode Go tetap bisa di-build.
+/internal/panel/dist/*
+!/internal/panel/dist/.gitkeep
+node_modules/

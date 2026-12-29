@@ -31,6 +31,8 @@ const (
 type Options struct {
 	Files          *service.Files
 	Tokens         *service.Tokens
+	Sessions       *service.Sessions
+	Panel          http.Handler
 	Log            *slog.Logger
 	MaxFileSize    int64
 	RequestTimeout time.Duration
@@ -40,11 +42,14 @@ type Options struct {
 	CORSOrigins    []string
 }
 
-type api struct{ Options }
+type api struct {
+	Options
+	limiter *loginLimiter
+}
 
 // New merakit seluruh route.
 func New(opts Options) http.Handler {
-	a := &api{opts}
+	a := &api{Options: opts, limiter: newLoginLimiter()}
 	r := chi.NewRouter()
 	r.Use(requestID, a.logRequests, a.recoverPanics)
 	r.NotFound(func(w http.ResponseWriter, r *http.Request) {
@@ -60,13 +65,41 @@ func New(opts Options) http.Handler {
 	public.Get(publicPrefix+"{name}", a.serveFile)
 	public.Head(publicPrefix+"{name}", a.serveFile)
 	public.Options(publicPrefix+"{name}", preflight)
-	r.Route("/api/v1/files", func(r chi.Router) {
-		r.Use(a.authenticate)
-		r.With(withTimeout(a.UploadTimeout)).Post("/", a.upload)
-		r.With(short).Get("/", a.list)
-		r.With(short).Get("/{id}", a.get)
-		r.With(short).Delete("/{id}", a.delete)
+	r.Route("/api/v1", func(r chi.Router) {
+		r.Use(a.rejectCrossOrigin)
+		r.With(short).Post("/session", a.login)
+		r.With(short).Delete("/session", a.logout)
+
+		// Bisa dipakai lewat API token maupun panel.
+		r.Group(func(r chi.Router) {
+			r.Use(a.authenticate)
+			r.With(withTimeout(a.UploadTimeout)).Post("/files", a.upload)
+			r.With(short).Get("/files", a.list)
+			r.With(short).Patch("/files", a.moveFiles)
+			r.With(short).Get("/files/{id}", a.get)
+			r.With(short).Delete("/files/{id}", a.delete)
+			r.With(short).Get("/folders", a.listFolders)
+			r.With(short).Post("/folders", a.createFolder)
+			r.With(short).Patch("/folders/{id}", a.renameFolder)
+			r.With(short).Delete("/folders/{id}", a.deleteFolder)
+		})
+
+		// Hanya lewat panel, supaya API token yang bocor tidak bisa membuat token lain.
+		r.Group(func(r chi.Router) {
+			r.Use(short, a.requireSession)
+			r.Get("/session", a.session)
+			r.Get("/status", a.status)
+			r.Get("/tokens", a.listTokens)
+			r.Post("/tokens", a.createToken)
+			r.Delete("/tokens/{id}", a.revokeToken)
+		})
 	})
+	if a.Panel != nil {
+		for _, path := range []string{"/", "/pengaturan", "/assets/*"} {
+			r.Method(http.MethodGet, path, a.Panel)
+			r.Method(http.MethodHead, path, a.Panel)
+		}
+	}
 	return r
 }
 
@@ -77,14 +110,15 @@ type fileResponse struct {
 	MIME      string    `json:"mime"`
 	Size      int64     `json:"size"`
 	SHA256    string    `json:"sha256"`
+	FolderID  *int64    `json:"folder_id"`
 	Folder    *string   `json:"folder"`
 	CreatedAt time.Time `json:"created_at"`
 }
 
 func (a *api) toResponse(f domain.File) fileResponse {
 	res := fileResponse{ID: f.PublicID, URL: a.publicURL(f), Name: f.Name, MIME: f.MIME, Size: f.Size, SHA256: f.SHA256, CreatedAt: f.CreatedAt}
-	if f.Folder != "" {
-		res.Folder = &f.Folder
+	if f.FolderID != 0 {
+		res.FolderID, res.Folder = &f.FolderID, &f.Folder
 	}
 	return res
 }
@@ -98,8 +132,18 @@ func (a *api) health(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
-// upload membaca field multipart "file" langsung dari koneksi.
+// upload membaca field multipart "file" langsung dari koneksi. Folder dipilih
+// lewat query folder_id.
 func (a *api) upload(w http.ResponseWriter, r *http.Request) {
+	var folder int64
+	if raw := r.URL.Query().Get("folder_id"); raw != "" {
+		id, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || id <= 0 {
+			a.fail(w, r, domain.ErrFolderNotFound)
+			return
+		}
+		folder = id
+	}
 	limit := a.MaxFileSize + multipartOverhead
 	if r.ContentLength > limit {
 		a.fail(w, r, domain.ErrFileTooLarge)
@@ -123,7 +167,7 @@ func (a *api) upload(w http.ResponseWriter, r *http.Request) {
 	defer part.Close()
 
 	body := &trackingReader{r: part}
-	file, created, err := a.Files.Upload(r.Context(), fileName(part), body)
+	file, created, err := a.Files.Upload(r.Context(), fileName(part), folder, body)
 	if err != nil {
 		if body.err != nil {
 			a.failUpload(w, r, body.err)
@@ -216,8 +260,18 @@ func (a *api) list(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusBadRequest, "invalid_per_page", "Parameter per_page harus antara 1 dan "+strconv.Itoa(maxPerPage)+".")
 		return
 	}
+	kind := query.Get("type")
+	if kind != "" && kind != "image" && kind != "video" {
+		writeError(w, r, http.StatusBadRequest, "invalid_type", "Parameter type harus image atau video.")
+		return
+	}
+	folder, ok := folderParam(query.Get("folder"))
+	if !ok {
+		writeError(w, r, http.StatusBadRequest, "invalid_folder", "Parameter folder harus berupa ID atau none.")
+		return
+	}
 	files, total, err := a.Files.List(r.Context(), domain.FileQuery{
-		Search: query.Get("q"), Limit: perPage, Offset: (page - 1) * perPage,
+		Search: query.Get("q"), Kind: kind, Folder: folder, Limit: perPage, Offset: (page - 1) * perPage,
 	})
 	if err != nil {
 		a.fail(w, r, err)
@@ -233,6 +287,17 @@ func (a *api) list(w http.ResponseWriter, r *http.Request) {
 		PerPage int            `json:"per_page"`
 		Total   int            `json:"total"`
 	}{items, page, perPage, total})
+}
+
+func folderParam(raw string) (int64, bool) {
+	switch raw {
+	case "":
+		return 0, true
+	case "none":
+		return domain.NoFolder, true
+	}
+	id, err := strconv.ParseInt(raw, 10, 64)
+	return id, err == nil && id > 0
 }
 
 func intParam(raw string, fallback, limit int) (int, bool) {
@@ -272,6 +337,12 @@ func (a *api) fail(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, domain.ErrNotFound):
 		writeError(w, r, http.StatusNotFound, "file_not_found", "File tidak ditemukan.")
+	case errors.Is(err, domain.ErrFolderNotFound):
+		writeError(w, r, http.StatusNotFound, "folder_not_found", "Folder tidak ditemukan.")
+	case errors.Is(err, domain.ErrFolderExists):
+		writeError(w, r, http.StatusConflict, "folder_exists", "Nama folder sudah dipakai.")
+	case errors.Is(err, domain.ErrInvalidName):
+		writeError(w, r, http.StatusBadRequest, "invalid_name", "Nama wajib diisi, maksimal 60 karakter.")
 	case errors.Is(err, domain.ErrFileTooLarge):
 		writeError(w, r, http.StatusRequestEntityTooLarge, "file_too_large",
 			"Ukuran file melebihi batas "+strconv.FormatInt(a.MaxFileSize>>20, 10)+" MB.")
@@ -282,7 +353,7 @@ func (a *api) fail(w http.ResponseWriter, r *http.Request, err error) {
 			"Tipe file tidak diizinkan. Gunakan JPEG, PNG, WebP, GIF, AVIF, MP4, atau WebM.")
 	case errors.Is(err, domain.ErrUnauthorized):
 		w.Header().Set("WWW-Authenticate", "Bearer")
-		writeError(w, r, http.StatusUnauthorized, "unauthorized", "API token tidak ada atau tidak valid.")
+		writeError(w, r, http.StatusUnauthorized, "unauthorized", "Belum login, atau API token tidak valid.")
 	default:
 		a.Log.ErrorContext(r.Context(), "request gagal", "request_id", requestIDFrom(r.Context()), "error", err)
 		if errors.Is(err, domain.ErrStorageUnavailable) {

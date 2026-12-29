@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"golang.org/x/crypto/bcrypt"
 )
 
 const bytesPerMB = 1 << 20
@@ -55,6 +57,7 @@ type Config struct {
 	UploadTimeout   time.Duration
 	ShutdownTimeout time.Duration
 	LogLevel        slog.Level
+	PasswordHash    Secret // hash bcrypt untuk login panel
 	ImageBaseURL    string
 	VideoBaseURL    string
 	CORSOrigins     []string // berisi "*", daftar origin, atau kosong
@@ -121,6 +124,13 @@ func Load(getenv func(string) string) (Config, error) {
 		errs = append(errs, errors.New("ARCDN_CACHE_MAX_SIZE_MB harus berupa bilangan bulat, minimal sebesar ARCDN_MAX_FILE_SIZE_MB"))
 	}
 	cfg.CacheMaxSize = cacheMB * bytesPerMB
+
+	// Hash bcrypt memuat tanda $, yang hilang kalau .env dibaca shell tanpa kutip
+	// tunggal. Kesalahan itu ketahuan di sini, bukan saat login.
+	cfg.PasswordHash = Secret(getenv("ARCDN_PANEL_PASSWORD_HASH"))
+	if _, err := bcrypt.Cost([]byte(cfg.PasswordHash)); err != nil {
+		errs = append(errs, errors.New("ARCDN_PANEL_PASSWORD_HASH kosong atau formatnya salah. Buat dengan \"arcdn password\", dan pakai kutip tunggal di .env"))
+	}
 
 	baseURL := func(name string) string {
 		origin, ok := parseOrigin(getenv(name))

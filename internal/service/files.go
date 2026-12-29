@@ -68,8 +68,18 @@ func (s *Files) CleanTemp() error {
 }
 
 // Upload menyimpan isi r. created bernilai false kalau file dengan isi yang sama
-// sudah ada; yang dikembalikan adalah file lama itu.
-func (s *Files) Upload(ctx context.Context, name string, r io.Reader) (_ domain.File, created bool, err error) {
+// sudah ada; yang dikembalikan adalah file lama itu, di folder asalnya. folderID 0
+// berarti tanpa folder.
+func (s *Files) Upload(ctx context.Context, name string, folderID int64, r io.Reader) (_ domain.File, created bool, err error) {
+	if folderID != 0 {
+		ok, err := s.repo.FolderExists(ctx, folderID)
+		if err != nil {
+			return domain.File{}, false, fmt.Errorf("mencari folder: %w", err)
+		}
+		if !ok {
+			return domain.File{}, false, domain.ErrFolderNotFound
+		}
+	}
 	tmp, err := os.CreateTemp(s.tempDir, tempPattern)
 	if err != nil {
 		return domain.File{}, false, fmt.Errorf("membuat file sementara: %w", err)
@@ -107,6 +117,7 @@ func (s *Files) Upload(ctx context.Context, name string, r io.Reader) (_ domain.
 		Name:      cleanName(name),
 		MIME:      mime,
 		Size:      size,
+		FolderID:  folderID,
 		SHA256:    hex.EncodeToString(hash.Sum(nil)),
 		Status:    domain.StatusReady,
 		CreatedAt: time.Now().UTC().Truncate(time.Millisecond),
@@ -135,7 +146,9 @@ func (s *Files) Upload(ctx context.Context, name string, r io.Reader) (_ domain.
 
 	err = s.repo.CreateFile(bg, file, domain.Replica{Driver: s.primary.Name(), Parts: parts})
 	if err == nil {
-		return file, true, nil
+		// Dibaca ulang supaya nama foldernya ikut terisi.
+		file, err := s.repo.FileByPublicID(bg, file.PublicID)
+		return file, true, err
 	}
 	if delErr := s.primary.Delete(bg, parts); delErr != nil {
 		s.recordLeftovers(ctx, s.leftovers(s.primary, parts, delErr))

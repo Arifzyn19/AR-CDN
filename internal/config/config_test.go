@@ -8,14 +8,17 @@ import (
 	"time"
 )
 
-// env menambahkan base URL yang wajib, kecuali sudah diisi.
+const testHash = "$2a$04$sCJQ9LHnQ6sZVMvHSRL9KOzaJ0eZLDW4M8y2BR9P0Wq8KyF/mYxcq"
+
+// env menambahkan nilai yang wajib, kecuali sudah diisi.
 func env(m map[string]string) func(string) string {
 	return func(k string) string {
 		if v, ok := m[k]; ok {
 			return v
 		}
 		return map[string]string{
-			"ARCDN_IMAGE_BASE_URL": "https://img.example.com", "ARCDN_VIDEO_BASE_URL": "https://vid.example.com",
+			"ARCDN_PANEL_PASSWORD_HASH": testHash,
+			"ARCDN_IMAGE_BASE_URL":      "https://img.example.com", "ARCDN_VIDEO_BASE_URL": "https://vid.example.com",
 		}[k]
 	}
 }
@@ -57,7 +60,7 @@ func TestTelegramConfig(t *testing.T) {
 		t.Fatalf("default salah: %+v", cfg.Telegram)
 	}
 	asJSON, _ := json.Marshal(cfg)
-	if all := fmt.Sprintf("%v %+v %#v %s", cfg, cfg, cfg, asJSON); strings.Contains(all, "sekali") {
+	if all := fmt.Sprintf("%v %+v %#v %s", cfg, cfg, cfg, asJSON); strings.Contains(all, "sekali") || strings.Contains(all, testHash) {
 		t.Errorf("token ikut tercetak: %s", all)
 	}
 
@@ -93,7 +96,7 @@ func TestPublicURLConfig(t *testing.T) {
 		}
 	}
 	for _, bad := range [][2]string{
-		{"ARCDN_IMAGE_BASE_URL", ""}, {"ARCDN_VIDEO_BASE_URL", "vid.example.com"}, {"ARCDN_IMAGE_BASE_URL", "ftp://a.com"},
+		{"ARCDN_PANEL_PASSWORD_HASH", ""}, {"ARCDN_PANEL_PASSWORD_HASH", "a4/rusak"}, {"ARCDN_IMAGE_BASE_URL", ""}, {"ARCDN_VIDEO_BASE_URL", "vid.example.com"}, {"ARCDN_IMAGE_BASE_URL", "ftp://a.com"},
 		{"ARCDN_IMAGE_BASE_URL", "https://a.com/path"}, {"ARCDN_IMAGE_BASE_URL", "https://a.com?x=1"},
 		{"ARCDN_IMAGE_BASE_URL", "https://u:p@a.com"}, {"ARCDN_CORS_ORIGINS", "https://a.com,*"}, {"ARCDN_CACHE_MAX_SIZE_MB", "49"},
 	} {

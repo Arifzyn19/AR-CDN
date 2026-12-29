@@ -12,16 +12,20 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/crypto/bcrypt"
+
 	"github.com/Arifzyn19/AR-CDN/internal/config"
 	"github.com/Arifzyn19/AR-CDN/internal/repository"
 	"github.com/Arifzyn19/AR-CDN/internal/storage/telegram/telegramtest"
 )
 
+const testHash = "$2a$04$sCJQ9LHnQ6sZVMvHSRL9KOzaJ0eZLDW4M8y2BR9P0Wq8KyF/mYxcq"
+
 func TestTokenCommands(t *testing.T) {
-	env := map[string]string{"ARCDN_IMAGE_BASE_URL": "http://img.test", "ARCDN_VIDEO_BASE_URL": "http://vid.test", "ARCDN_DATA_DIR": t.TempDir()}
+	env := map[string]string{"ARCDN_PANEL_PASSWORD_HASH": testHash, "ARCDN_IMAGE_BASE_URL": "http://img.test", "ARCDN_VIDEO_BASE_URL": "http://vid.test", "ARCDN_DATA_DIR": t.TempDir()}
 	cli := func(args ...string) (string, error) {
 		var out bytes.Buffer
-		err := run(context.Background(), args, func(k string) string { return env[k] }, &out, io.Discard)
+		err := run(context.Background(), args, func(k string) string { return env[k] }, nil, &out, io.Discard)
 		return out.String(), err
 	}
 
@@ -55,10 +59,10 @@ func TestTokenCommands(t *testing.T) {
 }
 
 func TestServeStopsWhenContextEnds(t *testing.T) {
-	env := map[string]string{"ARCDN_IMAGE_BASE_URL": "http://img.test", "ARCDN_VIDEO_BASE_URL": "http://vid.test", "ARCDN_DATA_DIR": t.TempDir(), "ARCDN_ADDR": "127.0.0.1:0"}
+	env := map[string]string{"ARCDN_PANEL_PASSWORD_HASH": testHash, "ARCDN_IMAGE_BASE_URL": "http://img.test", "ARCDN_VIDEO_BASE_URL": "http://vid.test", "ARCDN_DATA_DIR": t.TempDir(), "ARCDN_ADDR": "127.0.0.1:0"}
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
-	if err := run(ctx, []string{"serve"}, func(k string) string { return env[k] }, io.Discard, io.Discard); err != nil {
+	if err := run(ctx, []string{"serve"}, func(k string) string { return env[k] }, nil, io.Discard, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -71,7 +75,7 @@ func TestVerifyAndReviewWithTelegram(t *testing.T) {
 	defer func() { telegramAPIURL = original }()
 
 	env := map[string]string{
-		"ARCDN_IMAGE_BASE_URL": "http://img.test", "ARCDN_VIDEO_BASE_URL": "http://vid.test",
+		"ARCDN_PANEL_PASSWORD_HASH": testHash, "ARCDN_IMAGE_BASE_URL": "http://img.test", "ARCDN_VIDEO_BASE_URL": "http://vid.test",
 		"ARCDN_DATA_DIR": t.TempDir(), "ARCDN_STORAGE_DRIVER": "telegram",
 		"ARCDN_TELEGRAM_BOT_TOKEN": telegramtest.Token, "ARCDN_TELEGRAM_CHANNEL_ID": strconv.Itoa(telegramtest.ChannelID),
 		"ARCDN_TELEGRAM_SEND_INTERVAL": "1ms",
@@ -80,7 +84,7 @@ func TestVerifyAndReviewWithTelegram(t *testing.T) {
 	ctx := context.Background()
 	cli := func(args ...string) (string, error) {
 		var out bytes.Buffer
-		err := run(ctx, args, getenv, &out, &out)
+		err := run(ctx, args, getenv, nil, &out, &out)
 		if strings.Contains(out.String()+fmt.Sprint(err), telegramtest.Token) {
 			t.Error("token bocor")
 		}
@@ -104,7 +108,7 @@ func TestVerifyAndReviewWithTelegram(t *testing.T) {
 	defer closeStorage()
 	upload := func(head string, size int) string {
 		body := append([]byte(head), bytes.Repeat([]byte("0123456789abcdefg"), size/17)...)
-		f, _, err := files.Upload(ctx, "a", bytes.NewReader(body))
+		f, _, err := files.Upload(ctx, "a", 0, bytes.NewReader(body))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -148,5 +152,23 @@ func TestVerifyAndReviewWithTelegram(t *testing.T) {
 	}
 	if srv.Messages() != 3 {
 		t.Errorf("%d pesan tersisa", srv.Messages())
+	}
+}
+
+func TestPasswordCommand(t *testing.T) {
+	hash := func(input string) (string, error) {
+		var out bytes.Buffer
+		err := run(context.Background(), []string{"password"}, func(string) string { return "" }, strings.NewReader(input), &out, io.Discard)
+		return strings.TrimSpace(out.String()), err
+	}
+	line, err := hash("kuda baterai staples\r\n")
+	value, ok := strings.CutPrefix(line, "ARCDN_PANEL_PASSWORD_HASH='")
+	if err != nil || !ok || bcrypt.CompareHashAndPassword([]byte(strings.TrimSuffix(value, "'")), []byte("kuda baterai staples")) != nil {
+		t.Fatalf("%q, %v", line, err)
+	}
+	for _, bad := range []string{"", "pendek\n", strings.Repeat("x", 73)} {
+		if out, err := hash(bad); err == nil || out != "" {
+			t.Errorf("password %q diterima", bad)
+		}
 	}
 }

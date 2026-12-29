@@ -1,27 +1,40 @@
 # AR CDN
 
-CDN pribadi untuk gambar dan video kecil. File disimpan di disk lokal atau channel Telegram privat, dan disajikan lewat domain sendiri dengan cache di disk. Panel web belum tersedia. Aturan proyek ada di [CLAUDE.md](CLAUDE.md).
+CDN pribadi untuk gambar dan video kecil. File disimpan di disk lokal atau channel Telegram privat, dan disajikan lewat domain sendiri dengan cache di disk. File dikelola lewat panel web atau API. Aturan proyek ada di [CLAUDE.md](CLAUDE.md).
 
 Versi lama (Node/Express, 2.1.0) ada di commit `cdd3f8c`.
 
 ## Menjalankan
 
-Butuh Go 1.27 atau lebih baru.
+Butuh Go 1.27 dan Node.js 22.12, atau yang lebih baru. Node hanya dipakai saat build. Hasilnya satu binary yang sudah memuat panel.
 
 ```bash
 cp .env.example .env
-set -a; . ./.env; set +a
-
 make build
-./bin/arcdn token create -name laptop   # simpan token yang tampil
+./bin/arcdn password    # salin hasilnya ke .env
+
+set -a; . ./.env; set +a
 ./bin/arcdn serve
 ```
 
-Untuk pengembangan, `make dev` memuat `.env` dan menjalankan server langsung dari kode. `make test` menjalankan semua test.
+Panel terbuka di alamat `ARCDN_ADDR`, secara default http://127.0.0.1:8080.
+
+Untuk pengembangan, `make dev` memuat `.env` dan menjalankan server langsung dari kode. `make test` menjalankan semua test. Untuk mengubah panel, jalankan juga `npm run dev` di folder `web`, lalu buka alamat yang tampil.
 
 Aplikasi hanya membaca environment, tidak membuka `.env` sendiri. Daftar pengaturannya ada di [.env.example](.env.example).
 
+## Panel
+
+Panel hanya bisa dipakai lewat HTTPS atau localhost, karena cookie login ditandai `Secure`. Membukanya dari HP lewat alamat LAN seperti `http://192.168.1.5:8080` tidak akan bisa login.
+
+- Sesi berlaku 30 hari. Mengganti `ARCDN_PANEL_PASSWORD_HASH` lalu me-restart server mengeluarkan semua perangkat.
+- Setelah 5 percobaan login yang gagal, alamat IP itu ditahan sampai 15 menit. Restart server mengosongkan hitungannya.
+- File diunggah ke folder yang sedang dibuka. File dengan isi yang sudah ada tidak disimpan ulang dan tetap di folder asalnya.
+- Menghapus folder tidak menghapus file di dalamnya.
+
 ## API token
+
+Token bisa dibuat dan dicabut dari halaman Pengaturan di panel, atau lewat perintah:
 
 ```bash
 ./bin/arcdn token create -name NAMA
@@ -81,14 +94,17 @@ Kalau koneksi putus tepat saat mengirim, ada kemungkinan pesan terkirim tanpa di
 
 ## API
 
-Semua endpoint kecuali `/f/` dan `/healthz` butuh header `Authorization: Bearer TOKEN`.
+Semua endpoint di bawah kecuali `/f/` dan `/healthz` butuh header `Authorization: Bearer TOKEN`. API token tidak bisa dipakai untuk membuat token lain atau membuka pengaturan panel.
 
 | Metode | Alamat | Fungsi |
 |---|---|---|
-| POST | `/api/v1/files` | Upload satu file lewat field multipart `file` |
-| GET | `/api/v1/files?q=&page=&per_page=` | Daftar file terbaru, dengan pencarian nama |
+| POST | `/api/v1/files` | Upload satu file lewat field multipart `file`. Folder dipilih dengan `?folder_id=` |
+| GET | `/api/v1/files?q=&page=&per_page=` | Daftar file terbaru, dengan pencarian nama. Filter: `type=image` atau `video`, `folder=ID` atau `none` |
+| PATCH | `/api/v1/files` | Pindahkan file: `{"ids": [...], "folder_id": ID atau null}` |
 | GET | `/api/v1/files/{id}` | Detail file |
 | DELETE | `/api/v1/files/{id}` | Hapus file |
+| GET, POST | `/api/v1/folders` | Daftar folder, atau buat folder: `{"name": "..."}` |
+| PATCH, DELETE | `/api/v1/folders/{id}` | Ganti nama atau hapus folder |
 | GET, HEAD | `/f/{id}.{ekstensi}` | Isi file, tanpa token |
 | GET | `/healthz` | Cek database dan storage |
 

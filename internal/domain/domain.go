@@ -14,6 +14,9 @@ var (
 	ErrEmptyFile       = errors.New("file kosong")
 	ErrUnsupportedType = errors.New("tipe file tidak diizinkan")
 	ErrUnauthorized    = errors.New("token tidak valid")
+	ErrFolderNotFound  = errors.New("folder tidak ditemukan")
+	ErrFolderExists    = errors.New("nama folder sudah dipakai")
+	ErrInvalidName     = errors.New("nama tidak valid")
 	// ErrStorageUnavailable berarti gangguan sementara. Operasi boleh diulang.
 	ErrStorageUnavailable = errors.New("storage sedang tidak tersedia")
 )
@@ -35,7 +38,8 @@ type File struct {
 	MIME      string
 	Size      int64
 	SHA256    string
-	Folder    string // kosong kalau tidak berada di folder
+	FolderID  int64  // 0 kalau tidak berada di folder
+	Folder    string // nama folder, hanya diisi saat dibaca
 	Status    FileStatus
 	CreatedAt time.Time
 }
@@ -64,8 +68,25 @@ type Leftover struct {
 	CreatedAt time.Time
 }
 
+type Folder struct {
+	ID    int64
+	Name  string
+	Files int
+}
+
+type Stats struct {
+	Files     int
+	Bytes     int64
+	Leftovers int
+}
+
+// NoFolder dipakai di FileQuery untuk mencari file tanpa folder.
+const NoFolder = -1
+
 type FileQuery struct {
 	Search string
+	Kind   string // "image", "video", atau kosong untuk semua
+	Folder int64  // ID folder, NoFolder, atau 0 untuk semua
 	Limit  int
 	Offset int
 }
