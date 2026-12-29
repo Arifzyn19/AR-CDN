@@ -3,6 +3,7 @@
 CDN pribadi untuk gambar dan video kecil. File disimpan di disk lokal atau channel Telegram privat, dan disajikan lewat domain sendiri dengan cache di disk. File dikelola lewat panel web atau API. Aturan proyek ada di [CLAUDE.md](CLAUDE.md).
 
 - Mencoba di komputer sendiri: [Menjalankan](#menjalankan)
+- Memasang lewat Claude Code di VPS: [docs/pasang-di-vps.md](docs/pasang-di-vps.md). Daftar tugas: [TODO.md](TODO.md)
 - Memasang di server: [Instalasi di VPS](#instalasi-di-vps), [Update](#update), [Backup](#backup), [Pemulihan](#pemulihan)
 
 Versi lama (Node/Express, 2.1.0) ada di commit `cdd3f8c`.
