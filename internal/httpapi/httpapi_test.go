@@ -99,10 +99,11 @@ type response struct {
 		ID, Name, MIME, SHA256 string
 		Size                   int64
 	}
-	Files     []struct{ ID, Name string }
-	Total     int
-	Duplicate bool
-	Error     struct {
+	Files       []struct{ ID, Name string }
+	Total       int
+	Duplicate   bool
+	NeedsReview int `json:"needs_review"`
+	Error       struct {
 		Code, Message string
 		RequestID     string `json:"request_id"`
 	}

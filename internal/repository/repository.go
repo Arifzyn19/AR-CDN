@@ -226,9 +226,71 @@ func (r *Repository) MarkDeleting(ctx context.Context, fileID int64) error {
 	return err
 }
 
-// DeleteFile menghapus catatan file beserta replika dan part-nya.
-func (r *Repository) DeleteFile(ctx context.Context, fileID int64) error {
-	_, err := r.db.ExecContext(ctx, `DELETE FROM files WHERE id = ?`, fileID)
+// DeleteFile menghapus catatan file beserta replika dan part-nya, sekaligus
+// mencatat part yang tertinggal di storage.
+func (r *Repository) DeleteFile(ctx context.Context, fileID int64, leftovers []domain.Leftover) error {
+	return r.inTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `DELETE FROM files WHERE id = ?`, fileID)
+		if err != nil {
+			return err
+		}
+		// Kalau penghapusan lain selesai lebih dulu, sisanya sudah tercatat.
+		if n, err := res.RowsAffected(); err != nil || n == 0 {
+			return err
+		}
+		return addLeftovers(ctx, tx, leftovers)
+	})
+}
+
+func (r *Repository) AddLeftovers(ctx context.Context, leftovers []domain.Leftover) error {
+	return r.inTx(ctx, func(tx *sql.Tx) error { return addLeftovers(ctx, tx, leftovers) })
+}
+
+func addLeftovers(ctx context.Context, tx *sql.Tx, leftovers []domain.Leftover) error {
+	for _, l := range leftovers {
+		_, err := tx.ExecContext(ctx,
+			`INSERT INTO storage_leftovers (driver, size, sha256, metadata, reason, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+			l.Driver, l.Part.Size, l.Part.SHA256, string(l.Part.Metadata), l.Reason, l.CreatedAt.UnixMilli())
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *Repository) ListLeftovers(ctx context.Context) ([]domain.Leftover, error) {
+	rows, err := r.db.QueryContext(ctx,
+		`SELECT id, driver, size, sha256, metadata, reason, created_at FROM storage_leftovers ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var list []domain.Leftover
+	for rows.Next() {
+		var l domain.Leftover
+		var meta string
+		var created int64
+		if err := rows.Scan(&l.ID, &l.Driver, &l.Part.Size, &l.Part.SHA256, &meta, &l.Reason, &created); err != nil {
+			return nil, err
+		}
+		l.Part.Metadata = []byte(meta)
+		l.CreatedAt = time.UnixMilli(created).UTC()
+		list = append(list, l)
+	}
+	return list, rows.Err()
+}
+
+// RemoveLeftover menghapus catatan yang sudah beres.
+func (r *Repository) RemoveLeftover(ctx context.Context, id int64) error {
+	res, err := r.db.ExecContext(ctx, `DELETE FROM storage_leftovers WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err == nil && n == 0 {
+		return domain.ErrNotFound
+	}
 	return err
 }
 

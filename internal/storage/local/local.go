@@ -15,6 +15,7 @@ import (
 	"path"
 
 	"github.com/Arifzyn19/AR-CDN/internal/domain"
+	"github.com/Arifzyn19/AR-CDN/internal/storage"
 )
 
 // Driver memakai os.Root, jadi path dari metadata tidak bisa keluar dari folder
@@ -42,7 +43,7 @@ func (d *Driver) Close() error { return d.root.Close() }
 
 func (d *Driver) Name() string { return "local" }
 
-func (d *Driver) Save(ctx context.Context, key string, r io.Reader, size int64) (_ []domain.Part, err error) {
+func (d *Driver) Save(ctx context.Context, key string, r io.ReaderAt, size int64) (_ []domain.Part, err error) {
 	if len(key) < 3 {
 		return nil, errors.New("key storage terlalu pendek")
 	}
@@ -67,7 +68,7 @@ func (d *Driver) Save(ctx context.Context, key string, r io.Reader, size int64) 
 	}()
 
 	hash := sha256.New()
-	n, err := io.Copy(io.MultiWriter(f, hash), contextReader{ctx, r})
+	n, err := io.Copy(io.MultiWriter(f, hash), contextReader{ctx, io.NewSectionReader(r, 0, size)})
 	if err != nil {
 		return nil, fmt.Errorf("menulis file storage: %w", err)
 	}
@@ -87,11 +88,15 @@ func (d *Driver) Save(ctx context.Context, key string, r io.Reader, size int64) 
 	}}, nil
 }
 
-func (d *Driver) Open(_ context.Context, parts []domain.Part) (io.ReadCloser, error) {
-	if len(parts) != 1 {
-		return nil, fmt.Errorf("storage lokal butuh tepat 1 part, ada %d", len(parts))
+func (d *Driver) Open(_ context.Context, parts []domain.Part, offset, length int64) (io.ReadCloser, error) {
+	slices, err := storage.Select(parts, offset, length)
+	if err != nil {
+		return nil, err
 	}
-	name, err := partPath(parts[0])
+	if len(slices) != 1 {
+		return nil, fmt.Errorf("storage lokal butuh tepat 1 part, ada %d", len(slices))
+	}
+	name, err := partPath(slices[0].Part)
 	if err != nil {
 		return nil, err
 	}
@@ -99,7 +104,10 @@ func (d *Driver) Open(_ context.Context, parts []domain.Part) (io.ReadCloser, er
 	if err != nil {
 		return nil, fmt.Errorf("membuka file storage: %w", err)
 	}
-	return f, nil
+	return struct {
+		io.Reader
+		io.Closer
+	}{io.NewSectionReader(f, offset, length), f}, nil
 }
 
 func (d *Driver) Delete(_ context.Context, parts []domain.Part) error {

@@ -13,6 +13,7 @@ import (
 
 	"github.com/Arifzyn19/AR-CDN/internal/domain"
 	"github.com/Arifzyn19/AR-CDN/internal/repository"
+	"github.com/Arifzyn19/AR-CDN/internal/storage"
 )
 
 const png = "\x89PNG\r\n\x1a\n"
@@ -30,11 +31,11 @@ type fakeDriver struct {
 func (d *fakeDriver) Name() string                { return "fake" }
 func (d *fakeDriver) Check(context.Context) error { return nil }
 
-func (d *fakeDriver) Save(_ context.Context, key string, r io.Reader, size int64) ([]domain.Part, error) {
+func (d *fakeDriver) Save(_ context.Context, key string, r io.ReaderAt, size int64) ([]domain.Part, error) {
 	if d.saveErr != nil {
 		return nil, d.saveErr
 	}
-	b, err := io.ReadAll(r)
+	b, err := io.ReadAll(io.NewSectionReader(r, 0, size))
 	if err != nil {
 		return nil, err
 	}
@@ -48,8 +49,11 @@ func (d *fakeDriver) Save(_ context.Context, key string, r io.Reader, size int64
 	return []domain.Part{{Size: size, SHA256: "x", Metadata: []byte(`"` + key + `"`)}}, nil
 }
 
-func (d *fakeDriver) Open(context.Context, []domain.Part) (io.ReadCloser, error) {
-	return nil, errors.ErrUnsupported
+func (d *fakeDriver) Open(_ context.Context, parts []domain.Part, offset, length int64) (io.ReadCloser, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	content := d.data[strings.Trim(string(parts[0].Metadata), `"`)]
+	return io.NopCloser(io.NewSectionReader(strings.NewReader(content), offset, length)), nil
 }
 
 func (d *fakeDriver) Delete(_ context.Context, parts []domain.Part) error {
@@ -176,7 +180,7 @@ func TestDeleteCanBeRetriedAfterStorageFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	d.deleteErr = errors.New("storage mati")
-	if err := files.Delete(ctx, old.PublicID); !errors.Is(err, d.deleteErr) {
+	if _, err := files.Delete(ctx, old.PublicID); !errors.Is(err, d.deleteErr) {
 		t.Fatalf("error = %v", err)
 	}
 	if _, err := files.Get(ctx, old.PublicID); !errors.Is(err, domain.ErrNotFound) {
@@ -187,7 +191,7 @@ func TestDeleteCanBeRetriedAfterStorageFailure(t *testing.T) {
 		t.Fatalf("upload ulang: created %v, error %v", created, err)
 	}
 	d.deleteErr = nil
-	if err := files.Delete(ctx, old.PublicID); err != nil {
+	if _, err := files.Delete(ctx, old.PublicID); err != nil {
 		t.Fatal(err)
 	}
 	if len(d.data) != 1 {
@@ -254,5 +258,75 @@ func TestTokens(t *testing.T) {
 	}
 	if _, _, err := tokens.Create(ctx, " "); err == nil {
 		t.Fatal("nama kosong diterima")
+	}
+}
+
+func TestPermanentDeleteFailureIsKeptForReview(t *testing.T) {
+	files, d, _ := setup(t)
+	ctx := context.Background()
+	f, _, err := files.Upload(ctx, "a", strings.NewReader(png))
+	if err != nil {
+		t.Fatal(err)
+	}
+	part := domain.Part{Size: int64(len(png)), SHA256: "x", Metadata: []byte(`"` + f.PublicID + `"`)}
+	d.deleteErr = &storage.LeftoverError{Parts: []domain.Part{part}, Err: errors.New("ditolak")}
+
+	n, err := files.Delete(ctx, f.PublicID)
+	if err != nil || n != 1 {
+		t.Fatalf("needsReview %d, error %v", n, err)
+	}
+	if _, err := files.Get(ctx, f.PublicID); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("file masih ada: %v", err)
+	}
+	list, err := files.ListLeftovers(ctx)
+	if err != nil || len(list) != 1 || !strings.Contains(list[0].Reason, "ditolak") || list[0].Driver != "fake" {
+		t.Fatalf("catatan %+v, %v", list, err)
+	}
+	if n, err := files.RetryLeftovers(ctx); n != 0 || err == nil {
+		t.Fatalf("retry gagal harus dilaporkan: %d, %v", n, err)
+	}
+	d.deleteErr = nil
+	if n, err := files.RetryLeftovers(ctx); n != 1 || err != nil {
+		t.Fatalf("retry: %d, %v", n, err)
+	}
+	if list, _ := files.ListLeftovers(ctx); len(list) != 0 || len(d.data) != 0 {
+		t.Fatalf("masih tersisa: %+v", list)
+	}
+}
+
+func TestFailedRollbackIsKeptForReview(t *testing.T) {
+	files, d, _ := setup(t)
+	ctx := context.Background()
+	d.saveErr = &storage.LeftoverError{Parts: []domain.Part{{Size: 1, SHA256: "x", Metadata: []byte(`{}`)}}, Err: errors.New("putus")}
+	if _, _, err := files.Upload(ctx, "a", strings.NewReader(png)); err == nil {
+		t.Fatal("seharusnya gagal")
+	}
+	list, _ := files.ListLeftovers(ctx)
+	if len(list) != 1 {
+		t.Fatalf("catatan %+v", list)
+	}
+	if err := files.ResolveLeftover(ctx, list[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := files.ResolveLeftover(ctx, list[0].ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("error = %v", err)
+	}
+}
+
+func TestVerifyDetectsCorruption(t *testing.T) {
+	files, d, _ := setup(t)
+	ctx := context.Background()
+	f, _, err := files.Upload(ctx, "a", strings.NewReader(png))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := files.Verify(ctx, f.PublicID); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{png[:7] + "x", png[:7]} {
+		d.data[f.PublicID] = bad
+		if _, err := files.Verify(ctx, f.PublicID); err == nil {
+			t.Errorf("isi %q lolos", bad)
+		}
 	}
 }

@@ -14,6 +14,8 @@ var (
 	ErrEmptyFile       = errors.New("file kosong")
 	ErrUnsupportedType = errors.New("tipe file tidak diizinkan")
 	ErrUnauthorized    = errors.New("token tidak valid")
+	// ErrStorageUnavailable berarti gangguan sementara. Operasi boleh diulang.
+	ErrStorageUnavailable = errors.New("storage sedang tidak tersedia")
 )
 
 // FileStatus menentukan apakah file terlihat oleh pengguna.
@@ -51,6 +53,15 @@ type Part struct {
 	Size     int64
 	SHA256   string
 	Metadata json.RawMessage
+}
+
+// Leftover adalah part yang tertinggal di storage dan perlu ditinjau.
+type Leftover struct {
+	ID        int64
+	Driver    string
+	Part      Part
+	Reason    string
+	CreatedAt time.Time
 }
 
 type FileQuery struct {

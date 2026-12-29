@@ -118,11 +118,11 @@ func (s *Files) Upload(ctx context.Context, name string, r io.Reader) (_ domain.
 		return domain.File{}, false, fmt.Errorf("mencari file yang sama: %w", err)
 	}
 
-	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
-		return domain.File{}, false, fmt.Errorf("membaca ulang file sementara: %w", err)
-	}
 	parts, err := s.primary.Save(ctx, file.PublicID, tmp, size)
 	if err != nil {
+		if left := s.leftovers(s.primary, nil, err); len(left) > 0 {
+			s.recordLeftovers(ctx, left)
+		}
 		return domain.File{}, false, fmt.Errorf("menyimpan ke storage: %w", err)
 	}
 
@@ -136,8 +136,7 @@ func (s *Files) Upload(ctx context.Context, name string, r io.Reader) (_ domain.
 		return file, true, nil
 	}
 	if delErr := s.primary.Delete(bg, parts); delErr != nil {
-		s.log.ErrorContext(ctx, "isi file yatim gagal dihapus dari storage",
-			"driver", s.primary.Name(), "key", file.PublicID, "error", delErr)
+		s.recordLeftovers(ctx, s.leftovers(s.primary, parts, delErr))
 	}
 	if errors.Is(err, domain.ErrDuplicateHash) {
 		// Upload lain dengan isi yang sama selesai lebih dulu.
@@ -160,29 +159,92 @@ func (s *Files) List(ctx context.Context, q domain.FileQuery) ([]domain.File, in
 }
 
 // Delete menghapus isi file dari semua replika, lalu catatannya. Kalau storage
-// gagal, file tetap tersembunyi dan Delete bisa dipanggil lagi.
-func (s *Files) Delete(ctx context.Context, publicID string) error {
+// terganggu sementara, file tetap tersembunyi dan Delete bisa dipanggil lagi.
+// Part yang ditolak permanen oleh storage dicatat untuk ditinjau, dan jumlahnya
+// dikembalikan.
+func (s *Files) Delete(ctx context.Context, publicID string) (needsReview int, err error) {
 	file, err := s.repo.FileByPublicID(ctx, publicID)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	replicas, err := s.repo.Replicas(ctx, file.ID)
 	if err != nil {
-		return fmt.Errorf("membaca replika: %w", err)
+		return 0, fmt.Errorf("membaca replika: %w", err)
 	}
 	if err := s.repo.MarkDeleting(ctx, file.ID); err != nil {
-		return fmt.Errorf("menandai penghapusan: %w", err)
+		return 0, fmt.Errorf("menandai penghapusan: %w", err)
+	}
+	var left []domain.Leftover
+	for _, replica := range replicas {
+		driver, err := s.driver(replica.Driver)
+		if err != nil {
+			return 0, err
+		}
+		err = driver.Delete(ctx, replica.Parts)
+		if _, permanent := errors.AsType[*storage.LeftoverError](err); permanent {
+			left = append(left, s.leftovers(driver, nil, err)...)
+		} else if err != nil {
+			return 0, fmt.Errorf("menghapus dari storage: %w", err)
+		}
+	}
+	if err := s.repo.DeleteFile(ctx, file.ID, left); err != nil {
+		return 0, fmt.Errorf("menghapus catatan file: %w", err)
+	}
+	if len(left) > 0 {
+		s.log.WarnContext(ctx, "sebagian isi file tidak bisa dihapus dari storage, perlu ditinjau",
+			"id", publicID, "parts", len(left), "reason", left[0].Reason)
+	}
+	return len(left), nil
+}
+
+// Verify membaca ulang isi file dari setiap replika dan mencocokkan hash-nya.
+func (s *Files) Verify(ctx context.Context, publicID string) (domain.File, error) {
+	file, err := s.Get(ctx, publicID)
+	if err != nil {
+		return file, err
+	}
+	replicas, err := s.repo.Replicas(ctx, file.ID)
+	if err != nil {
+		return file, fmt.Errorf("membaca replika: %w", err)
+	}
+	if len(replicas) == 0 {
+		return file, errors.New("file tidak punya replika")
 	}
 	for _, replica := range replicas {
-		driver, ok := s.drivers[replica.Driver]
-		if !ok {
-			return fmt.Errorf("driver %q tidak aktif", replica.Driver)
-		}
-		if err := driver.Delete(ctx, replica.Parts); err != nil {
-			return fmt.Errorf("menghapus dari storage: %w", err)
+		if err := s.verifyReplica(ctx, file, replica); err != nil {
+			return file, fmt.Errorf("replika %s: %w", replica.Driver, err)
 		}
 	}
-	return s.repo.DeleteFile(ctx, file.ID)
+	return file, nil
+}
+
+func (s *Files) verifyReplica(ctx context.Context, file domain.File, replica domain.Replica) error {
+	driver, err := s.driver(replica.Driver)
+	if err != nil {
+		return err
+	}
+	body, err := driver.Open(ctx, replica.Parts, 0, file.Size)
+	if err != nil {
+		return err
+	}
+	defer body.Close()
+	hash := sha256.New()
+	size, err := io.Copy(hash, body)
+	if err != nil {
+		return err
+	}
+	if got := hex.EncodeToString(hash.Sum(nil)); size != file.Size || got != file.SHA256 {
+		return fmt.Errorf("isi tidak cocok: %d byte dengan hash %s, seharusnya %d byte dengan hash %s",
+			size, got, file.Size, file.SHA256)
+	}
+	return nil
+}
+
+func (s *Files) driver(name string) (storage.Driver, error) {
+	if d, ok := s.drivers[name]; ok {
+		return d, nil
+	}
+	return nil, fmt.Errorf("driver %q tidak aktif, periksa konfigurasi", name)
 }
 
 // Check memastikan database dan storage siap.
@@ -194,6 +256,70 @@ func (s *Files) Check(ctx context.Context) error {
 		return fmt.Errorf("storage: %w", err)
 	}
 	return nil
+}
+
+// ListLeftovers mengembalikan part di storage yang perlu ditinjau.
+func (s *Files) ListLeftovers(ctx context.Context) ([]domain.Leftover, error) {
+	return s.repo.ListLeftovers(ctx)
+}
+
+// RetryLeftovers mencoba menghapus lagi semua part yang tertinggal. Catatannya
+// hanya hilang kalau penghapusan berhasil.
+func (s *Files) RetryLeftovers(ctx context.Context) (cleared int, err error) {
+	list, err := s.repo.ListLeftovers(ctx)
+	if err != nil {
+		return 0, err
+	}
+	var errs []error
+	for _, l := range list {
+		driver, err := s.driver(l.Driver)
+		if err == nil {
+			err = driver.Delete(ctx, []domain.Part{l.Part})
+		}
+		if err == nil {
+			err = s.repo.RemoveLeftover(ctx, l.ID)
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("ID %d: %w", l.ID, err))
+			continue
+		}
+		cleared++
+	}
+	return cleared, errors.Join(errs...)
+}
+
+// ResolveLeftover menghapus catatan yang sudah dibereskan secara manual.
+func (s *Files) ResolveLeftover(ctx context.Context, id int64) error {
+	return s.repo.RemoveLeftover(ctx, id)
+}
+
+// leftovers mengambil part yang tertinggal dari err. fallback dipakai kalau
+// driver tidak merincinya.
+func (s *Files) leftovers(driver storage.Driver, fallback []domain.Part, err error) []domain.Leftover {
+	parts := fallback
+	if left, ok := errors.AsType[*storage.LeftoverError](err); ok {
+		parts = left.Parts
+	}
+	list := make([]domain.Leftover, len(parts))
+	for i, p := range parts {
+		list[i] = domain.Leftover{Driver: driver.Name(), Part: p, Reason: err.Error(), CreatedAt: time.Now()}
+	}
+	return list
+}
+
+// recordLeftovers mencatat part yang tertinggal. Kalau database juga gagal, log
+// adalah satu-satunya jejak, jadi metadata ikut ditulis di sana.
+func (s *Files) recordLeftovers(ctx context.Context, list []domain.Leftover) {
+	bg, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+	defer cancel()
+	err := s.repo.AddLeftovers(bg, list)
+	for _, l := range list {
+		s.log.ErrorContext(ctx, "part tertinggal di storage, perlu ditinjau",
+			"driver", l.Driver, "metadata", string(l.Part.Metadata), "reason", l.Reason, "recorded", err == nil)
+	}
+	if err != nil {
+		s.log.ErrorContext(ctx, "part yang tertinggal gagal dicatat", "error", err)
+	}
 }
 
 // cleanName membuang path, karakter kontrol, dan byte yang bukan UTF-8. Nama

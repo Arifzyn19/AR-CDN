@@ -8,11 +8,41 @@ import (
 	"math"
 	"net"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"time"
 )
 
 const bytesPerMB = 1 << 20
+
+// MaxTelegramPartMB menjaga part tetap di bawah batas download Bot API, 20 MB.
+// 19 MiB masih aman meskipun batas itu dihitung dengan 1 MB = 1.000.000 byte.
+const MaxTelegramPartMB = 19
+
+const (
+	DriverLocal    = "local"
+	DriverTelegram = "telegram"
+)
+
+// Secret adalah nilai yang tidak boleh ikut tercetak. Pakai Reveal untuk
+// mengambil isinya.
+type Secret string
+
+func (s Secret) Reveal() string { return string(s) }
+
+func (Secret) String() string               { return "[rahasia]" }
+func (Secret) GoString() string             { return "[rahasia]" }
+func (Secret) MarshalText() ([]byte, error) { return []byte("[rahasia]"), nil }
+
+var telegramTokenFormat = regexp.MustCompile(`^[0-9]+:[A-Za-z0-9_-]+$`)
+
+// Telegram kosong (Token == "") kalau driver Telegram tidak dikonfigurasi.
+type Telegram struct {
+	Token        Secret
+	ChannelID    int64
+	PartSize     int64 // byte
+	SendInterval time.Duration
+}
 
 // Config adalah seluruh konfigurasi yang sudah divalidasi.
 type Config struct {
@@ -23,6 +53,8 @@ type Config struct {
 	UploadTimeout   time.Duration
 	ShutdownTimeout time.Duration
 	LogLevel        slog.Level
+	StorageDriver   string // driver untuk file baru
+	Telegram        Telegram
 }
 
 func (c Config) DatabasePath() string { return filepath.Join(c.DataDir, "arcdn.db") }
@@ -75,6 +107,35 @@ func Load(getenv func(string) string) (Config, error) {
 
 	if err := cfg.LogLevel.UnmarshalText([]byte(value("ARCDN_LOG_LEVEL", "info"))); err != nil {
 		errs = append(errs, errors.New("ARCDN_LOG_LEVEL harus debug, info, warn, atau error"))
+	}
+
+	cfg.StorageDriver = value("ARCDN_STORAGE_DRIVER", DriverLocal)
+	if cfg.StorageDriver != DriverLocal && cfg.StorageDriver != DriverTelegram {
+		errs = append(errs, errors.New("ARCDN_STORAGE_DRIVER harus local atau telegram"))
+	}
+
+	// Kredensial Telegram tetap dibaca walaupun driver utamanya lokal, supaya
+	// file lama di Telegram masih bisa diambil. Nilainya tidak pernah disebut di
+	// pesan error.
+	token, channel := getenv("ARCDN_TELEGRAM_BOT_TOKEN"), getenv("ARCDN_TELEGRAM_CHANNEL_ID")
+	if cfg.StorageDriver == DriverTelegram || token != "" || channel != "" {
+		if !telegramTokenFormat.MatchString(token) {
+			errs = append(errs, errors.New("ARCDN_TELEGRAM_BOT_TOKEN kosong atau formatnya salah"))
+		}
+		id, err := strconv.ParseInt(channel, 10, 64)
+		if err != nil || id >= 0 {
+			errs = append(errs, errors.New("ARCDN_TELEGRAM_CHANNEL_ID harus berupa ID channel, misalnya -1001234567890"))
+		}
+		partMB, err := strconv.ParseInt(value("ARCDN_TELEGRAM_PART_SIZE_MB", strconv.Itoa(MaxTelegramPartMB)), 10, 64)
+		if err != nil || partMB < 1 || partMB > MaxTelegramPartMB {
+			errs = append(errs, fmt.Errorf("ARCDN_TELEGRAM_PART_SIZE_MB harus antara 1 dan %d", MaxTelegramPartMB))
+		}
+		cfg.Telegram = Telegram{
+			Token:        Secret(token),
+			ChannelID:    id,
+			PartSize:     partMB * bytesPerMB,
+			SendInterval: duration("ARCDN_TELEGRAM_SEND_INTERVAL", "1s"),
+		}
 	}
 
 	if len(errs) > 0 {

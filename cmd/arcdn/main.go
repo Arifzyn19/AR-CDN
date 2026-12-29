@@ -12,7 +12,9 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"strconv"
+	"strings"
 	"syscall"
 	"text/tabwriter"
 	"time"
@@ -22,7 +24,9 @@ import (
 	"github.com/Arifzyn19/AR-CDN/internal/httpapi"
 	"github.com/Arifzyn19/AR-CDN/internal/repository"
 	"github.com/Arifzyn19/AR-CDN/internal/service"
+	"github.com/Arifzyn19/AR-CDN/internal/storage"
 	"github.com/Arifzyn19/AR-CDN/internal/storage/local"
+	"github.com/Arifzyn19/AR-CDN/internal/storage/telegram"
 )
 
 const usage = `Pemakaian:
@@ -30,7 +34,14 @@ const usage = `Pemakaian:
   arcdn token create -name NAMA    Membuat API token
   arcdn token list                 Menampilkan daftar API token
   arcdn token revoke ID            Mencabut API token
+  arcdn verify ID...               Mengunduh file dari storage dan mencocokkan hash
+  arcdn review list                Menampilkan sisa file di storage yang gagal dihapus
+  arcdn review retry               Mencoba menghapus lagi semua sisa itu
+  arcdn review done ID             Menandai sisa yang sudah dihapus manual
 `
+
+// telegramAPIURL hanya diganti saat pengujian dengan server tiruan.
+var telegramAPIURL = telegram.APIURL
 
 var errUsage = errors.New("perintah tidak dikenal")
 
@@ -51,7 +62,7 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer) error {
-	if len(args) == 0 || (args[0] != "serve" && args[0] != "token") {
+	if len(args) == 0 || !slices.Contains([]string{"serve", "token", "verify", "review"}, args[0]) {
 		return errUsage
 	}
 	cfg, err := config.Load(getenv)
@@ -71,26 +82,63 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 	if args[0] == "token" {
 		return runToken(ctx, args[1:], tokens, stdout, stderr)
 	}
+
+	log := slog.New(slog.NewJSONHandler(stderr, &slog.HandlerOptions{Level: cfg.LogLevel}))
+	files, closeStorage, err := openFiles(cfg, repo, log)
+	if err != nil {
+		return err
+	}
+	defer closeStorage()
+
+	switch args[0] {
+	case "verify":
+		return runVerify(ctx, args[1:], files, stdout)
+	case "review":
+		return runReview(ctx, args[1:], files, stdout)
+	}
 	if len(args) > 1 {
 		return errUsage
 	}
-	return serve(ctx, cfg, repo, tokens, stderr)
+	return serve(ctx, cfg, files, tokens, log)
 }
 
-func serve(ctx context.Context, cfg config.Config, repo *repository.Repository, tokens *service.Tokens, stderr io.Writer) error {
-	log := slog.New(slog.NewJSONHandler(stderr, &slog.HandlerOptions{Level: cfg.LogLevel}))
-
-	driver, err := local.New(cfg.StorageDir())
+// openFiles menyiapkan semua driver yang dikonfigurasi. Driver yang bukan utama
+// tetap aktif supaya file lama di sana masih bisa diambil dan dihapus.
+func openFiles(cfg config.Config, repo *repository.Repository, log *slog.Logger) (*service.Files, func(), error) {
+	disk, err := local.New(cfg.StorageDir())
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
-	defer driver.Close()
+	closeStorage := func() { disk.Close() }
 
-	files, err := service.NewFiles(repo, cfg.TempDir(), cfg.MaxFileSize, log, driver)
+	drivers := []storage.Driver{disk}
+	if cfg.Telegram.Token != "" {
+		tg, err := telegram.New(telegram.Options{
+			APIURL:       telegramAPIURL,
+			Token:        cfg.Telegram.Token.Reveal(),
+			ChannelID:    cfg.Telegram.ChannelID,
+			PartSize:     cfg.Telegram.PartSize,
+			SendInterval: cfg.Telegram.SendInterval,
+			Log:          log,
+		})
+		if err != nil {
+			closeStorage()
+			return nil, nil, err
+		}
+		drivers = append(drivers, tg)
+		if cfg.StorageDriver == config.DriverTelegram {
+			slices.Reverse(drivers)
+		}
+	}
+	files, err := service.NewFiles(repo, cfg.TempDir(), cfg.MaxFileSize, log, drivers[0], drivers[1:]...)
 	if err != nil {
-		return err
+		closeStorage()
+		return nil, nil, err
 	}
+	return files, closeStorage, nil
+}
 
+func serve(ctx context.Context, cfg config.Config, files *service.Files, tokens *service.Tokens, log *slog.Logger) error {
 	// Port diambil dulu, supaya proses kedua gagal di sini dan tidak sempat
 	// menghapus file sementara milik server yang sedang berjalan.
 	listener, err := net.Listen("tcp", cfg.Addr)
@@ -121,7 +169,15 @@ func serve(ctx context.Context, cfg config.Config, repo *repository.Repository, 
 
 	failed := make(chan error, 1)
 	go func() { failed <- srv.Serve(listener) }()
-	log.Info("server berjalan", "addr", listener.Addr().String())
+	log.Info("server berjalan", "addr", listener.Addr().String(), "storage", cfg.StorageDriver)
+
+	// Salah konfigurasi storage sebaiknya ketahuan sejak awal. Server tetap jalan,
+	// karena penyebabnya bisa saja gangguan sementara.
+	go func() {
+		if err := files.Check(ctx); err != nil && ctx.Err() == nil {
+			log.Error("storage belum siap", "error", err)
+		}
+	}()
 
 	select {
 	case err := <-failed:
@@ -137,6 +193,62 @@ func serve(ctx context.Context, cfg config.Config, repo *repository.Repository, 
 		return fmt.Errorf("masih ada request saat batas waktu berhenti habis: %w", err)
 	}
 	return nil
+}
+
+func runVerify(ctx context.Context, ids []string, files *service.Files, stdout io.Writer) error {
+	if len(ids) == 0 {
+		return errUsage
+	}
+	failed := 0
+	for _, id := range ids {
+		file, err := files.Verify(ctx, id)
+		if err != nil {
+			failed++
+			fmt.Fprintf(stdout, "GAGAL  %s  %v\n", id, err)
+			continue
+		}
+		fmt.Fprintf(stdout, "OK     %s  %d byte  %s\n", id, file.Size, file.SHA256)
+	}
+	if failed > 0 {
+		return fmt.Errorf("%d dari %d file gagal diverifikasi", failed, len(ids))
+	}
+	return nil
+}
+
+func runReview(ctx context.Context, args []string, files *service.Files, stdout io.Writer) error {
+	switch {
+	case len(args) == 1 && args[0] == "list":
+		list, err := files.ListLeftovers(ctx)
+		if err != nil {
+			return err
+		}
+		tw := tabwriter.NewWriter(stdout, 0, 0, 2, ' ', 0)
+		fmt.Fprintln(tw, "ID\tDRIVER\tUKURAN\tDICATAT\tMETADATA\tALASAN")
+		for _, l := range list {
+			fmt.Fprintf(tw, "%d\t%s\t%d\t%s\t%s\t%s\n", l.ID, l.Driver, l.Part.Size,
+				l.CreatedAt.Format(time.DateTime), l.Part.Metadata, strings.ReplaceAll(l.Reason, "\n", "; "))
+		}
+		return tw.Flush()
+
+	case len(args) == 1 && args[0] == "retry":
+		cleared, err := files.RetryLeftovers(ctx)
+		fmt.Fprintf(stdout, "%d sisa berhasil dihapus.\n", cleared)
+		return err
+
+	case len(args) == 2 && args[0] == "done":
+		id, err := strconv.ParseInt(args[1], 10, 64)
+		if err != nil {
+			return errors.New("ID harus berupa angka")
+		}
+		if err := files.ResolveLeftover(ctx, id); errors.Is(err, domain.ErrNotFound) {
+			return fmt.Errorf("sisa dengan ID %d tidak ditemukan", id)
+		} else if err != nil {
+			return err
+		}
+		fmt.Fprintf(stdout, "Sisa %d ditandai beres.\n", id)
+		return nil
+	}
+	return errUsage
 }
 
 func runToken(ctx context.Context, args []string, tokens *service.Tokens, stdout, stderr io.Writer) error {

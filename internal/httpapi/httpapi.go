@@ -245,8 +245,14 @@ func (a *api) get(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *api) delete(w http.ResponseWriter, r *http.Request) {
-	if err := a.Files.Delete(r.Context(), chi.URLParam(r, "id")); err != nil {
+	needsReview, err := a.Files.Delete(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
 		a.fail(w, r, err)
+		return
+	}
+	if needsReview > 0 {
+		// File sudah hilang dari CDN, tapi pemilik perlu tahu ada sisa di storage.
+		writeJSON(w, http.StatusOK, map[string]int{"needs_review": needsReview})
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -271,6 +277,10 @@ func (a *api) fail(w http.ResponseWriter, r *http.Request, err error) {
 		writeError(w, r, http.StatusUnauthorized, "unauthorized", "API token tidak ada atau tidak valid.")
 	default:
 		a.Log.ErrorContext(r.Context(), "request gagal", "request_id", requestIDFrom(r.Context()), "error", err)
+		if errors.Is(err, domain.ErrStorageUnavailable) {
+			writeError(w, r, http.StatusServiceUnavailable, "storage_unavailable", "Storage sedang terganggu. Coba lagi nanti.")
+			return
+		}
 		if errors.Is(err, context.DeadlineExceeded) {
 			writeError(w, r, http.StatusGatewayTimeout, "timeout", "Server terlalu lama memproses request.")
 			return

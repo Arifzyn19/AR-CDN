@@ -4,10 +4,17 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"log/slog"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Arifzyn19/AR-CDN/internal/config"
+	"github.com/Arifzyn19/AR-CDN/internal/repository"
+	"github.com/Arifzyn19/AR-CDN/internal/storage/telegram/telegramtest"
 )
 
 func TestTokenCommands(t *testing.T) {
@@ -53,5 +60,92 @@ func TestServeStopsWhenContextEnds(t *testing.T) {
 	defer cancel()
 	if err := run(ctx, []string{"serve"}, func(k string) string { return env[k] }, io.Discard, io.Discard); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestVerifyAndReviewWithTelegram(t *testing.T) {
+	srv := telegramtest.New()
+	defer srv.Close()
+	original := telegramAPIURL
+	telegramAPIURL = srv.URL
+	defer func() { telegramAPIURL = original }()
+
+	env := map[string]string{
+		"ARCDN_DATA_DIR": t.TempDir(), "ARCDN_STORAGE_DRIVER": "telegram",
+		"ARCDN_TELEGRAM_BOT_TOKEN": telegramtest.Token, "ARCDN_TELEGRAM_CHANNEL_ID": strconv.Itoa(telegramtest.ChannelID),
+		"ARCDN_TELEGRAM_SEND_INTERVAL": "1ms",
+	}
+	getenv := func(k string) string { return env[k] }
+	ctx := context.Background()
+	cli := func(args ...string) (string, error) {
+		var out bytes.Buffer
+		err := run(ctx, args, getenv, &out, &out)
+		if strings.Contains(out.String()+fmt.Sprint(err), telegramtest.Token) {
+			t.Error("token bocor")
+		}
+		return out.String(), err
+	}
+
+	// Siapkan file lewat service yang sama dengan yang dipakai server.
+	cfg, err := config.Load(getenv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo, err := repository.Open(ctx, cfg.DatabasePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	files, closeStorage, err := openFiles(cfg, repo, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeStorage()
+	upload := func(head string, size int) string {
+		body := append([]byte(head), bytes.Repeat([]byte("0123456789abcdefg"), size/17)...)
+		f, _, err := files.Upload(ctx, "a", bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f.PublicID
+	}
+	image := upload("\x89PNG\r\n\x1a\n", 2<<20)
+	video := upload("\x00\x00\x00\x14ftypisom\x00\x00\x02\x00mp41", 40<<20)
+	if n := srv.Messages(); n != 4 { // 1 part gambar dan 3 part video
+		t.Errorf("%d pesan di channel", n)
+	}
+
+	if out, err := cli("verify", image, video); err != nil || strings.Count(out, "OK ") != 2 {
+		t.Fatalf("verify: %q, %v", out, err)
+	}
+	srv.Corrupt()
+	if out, err := cli("verify", image); err == nil || !strings.Contains(out, "GAGAL") {
+		t.Fatalf("verify file rusak: %q, %v", out, err)
+	}
+
+	srv.FailWhen(func(m string, _ int) *telegramtest.Failure {
+		if m == "deleteMessage" {
+			return &telegramtest.Failure{Code: 400, Description: "Bad Request: message can't be deleted"}
+		}
+		return nil
+	})
+	if n, err := files.Delete(ctx, image); err != nil || n != 1 {
+		t.Fatalf("Delete: %d, %v", n, err)
+	}
+	if out, err := cli("review", "list"); err != nil || !strings.Contains(out, "can't be deleted") {
+		t.Fatalf("review list: %q, %v", out, err)
+	}
+	if _, err := cli("review", "retry"); err == nil {
+		t.Fatal("review retry seharusnya melaporkan kegagalan")
+	}
+	srv.FailWhen(nil)
+	if out, err := cli("review", "retry"); err != nil || !strings.Contains(out, "1 sisa") {
+		t.Fatalf("review retry: %q, %v", out, err)
+	}
+	if _, err := cli("review", "done", "1"); err == nil {
+		t.Fatal("catatan seharusnya sudah hilang")
+	}
+	if srv.Messages() != 3 {
+		t.Errorf("%d pesan tersisa", srv.Messages())
 	}
 }

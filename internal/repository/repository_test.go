@@ -37,7 +37,7 @@ func TestOpenUsesWALAndMigratesOnce(t *testing.T) {
 	if err := r.db.QueryRow(`PRAGMA foreign_keys`).Scan(&fk); err != nil || fk != 1 {
 		t.Fatalf("foreign_keys = %d, %v", fk, err)
 	}
-	if err := r.db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 1 {
+	if err := r.db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 2 {
 		t.Fatalf("user_version = %d, %v", version, err)
 	}
 	ctx := context.Background()
@@ -68,12 +68,31 @@ func TestReplicasKeepPartOrderAndCascade(t *testing.T) {
 		got[0].Parts[0].SHA256 != "p0" || string(got[0].Parts[1].Metadata) != `{"n":1}` {
 		t.Fatalf("replika = %+v, %v", got, err)
 	}
-	if err := r.DeleteFile(ctx, f.ID); err != nil {
+	if err := r.DeleteFile(ctx, f.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	var n int
 	if err := r.db.QueryRow(`SELECT (SELECT COUNT(*) FROM replicas) + (SELECT COUNT(*) FROM parts)`).Scan(&n); err != nil || n != 0 {
 		t.Fatalf("sisa baris = %d, %v", n, err)
+	}
+}
+
+func TestMigrationKeepsPhase1Data(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "db")
+	r := open(t, path)
+	ctx := context.Background()
+	if err := r.CreateFile(ctx, file("a", "a.png", "h"), domain.Replica{Driver: "local"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.db.Exec(`DROP TABLE storage_leftovers; PRAGMA user_version = 1`); err != nil {
+		t.Fatal(err)
+	}
+	r = open(t, path)
+	if _, err := r.FileByPublicID(ctx, "a"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.ListLeftovers(ctx); err != nil {
+		t.Fatal(err)
 	}
 }
 

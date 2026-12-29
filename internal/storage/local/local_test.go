@@ -46,13 +46,13 @@ func TestRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rc, err := d.Open(ctx, parts)
+	rc, err := d.Open(ctx, parts, 1, 2)
 	if err != nil {
 		t.Fatal(err)
 	}
 	got, err := io.ReadAll(rc)
 	rc.Close()
-	if err != nil || string(got) != "halo" {
+	if err != nil || string(got) != "al" {
 		t.Fatalf("isi %q, error %v", got, err)
 	}
 	if err := d.Check(ctx); err != nil {
@@ -89,8 +89,8 @@ func TestMetadataCannotEscapeRoot(t *testing.T) {
 	if err := os.WriteFile(outside, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	parts := []domain.Part{{Metadata: []byte(`{"path":"../rahasia"}`)}}
-	if _, err := d.Open(context.Background(), parts); err == nil {
+	parts := []domain.Part{{Size: 1, Metadata: []byte(`{"path":"../rahasia"}`)}}
+	if _, err := d.Open(context.Background(), parts, 0, 1); err == nil {
 		t.Error("Open keluar dari folder storage")
 	}
 	if err := d.Delete(context.Background(), parts); err == nil {
