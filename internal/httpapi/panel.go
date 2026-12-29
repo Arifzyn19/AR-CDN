@@ -204,24 +204,36 @@ func (a *api) status(w http.ResponseWriter, r *http.Request) {
 	type storageResponse struct {
 		Driver  string `json:"driver"`
 		Primary bool   `json:"primary"`
+		Copies  bool   `json:"copies"`
 		OK      bool   `json:"ok"`
 	}
 	storage := make([]storageResponse, len(s.Storage))
 	for i, d := range s.Storage {
-		storage[i] = storageResponse{d.Driver, d.Primary, d.Err == nil}
+		storage[i] = storageResponse{d.Driver, d.Primary, d.Copies, d.Err == nil}
 		if d.Err != nil {
 			a.Log.ErrorContext(r.Context(), "storage bermasalah", "request_id", requestIDFrom(r.Context()), "driver", d.Driver, "error", d.Err)
 		}
+	}
+	type copiesResponse struct {
+		Copied  int `json:"copied"`
+		Waiting int `json:"waiting"`
+		Failing int `json:"failing"`
+		Missing int `json:"missing"`
+	}
+	var copies *copiesResponse
+	if c := s.Copies; c != nil {
+		copies = &copiesResponse{c.Copied, c.Waiting, c.Failing, c.Missing}
 	}
 	writeJSON(w, http.StatusOK, struct {
 		Files      int               `json:"files"`
 		Bytes      int64             `json:"bytes"`
 		Leftovers  int               `json:"leftovers"`
 		Storage    []storageResponse `json:"storage"`
+		Copies     *copiesResponse   `json:"copies"`
 		CacheUsed  int64             `json:"cache_used"`
 		CacheMax   int64             `json:"cache_max"`
 		CacheFiles int               `json:"cache_files"`
-	}{s.Stats.Files, s.Stats.Bytes, s.Stats.Leftovers, storage, s.CacheUsed, s.CacheMax, s.CacheFiles})
+	}{s.Stats.Files, s.Stats.Bytes, s.Stats.Leftovers, storage, copies, s.CacheUsed, s.CacheMax, s.CacheFiles})
 }
 
 func (a *api) noContent(w http.ResponseWriter, r *http.Request, err error) {

@@ -102,23 +102,33 @@ func (r *Repository) inTx(ctx context.Context, fn func(*sql.Tx) error) error {
 
 const selectFile = `
 	SELECT f.id, f.public_id, f.name, f.mime, f.size, f.sha256,
-	       COALESCE(d.id, 0), COALESCE(d.name, ''), f.status, f.created_at
+	       COALESCE(d.id, 0), COALESCE(d.name, ''), f.status, f.created_at,
+	       COALESCE((SELECT group_concat(driver, ',' ORDER BY id) FROM replicas WHERE file_id = f.id), ''),
+	       (SELECT MAX(attempts) FROM copy_jobs WHERE file_id = f.id)
 	FROM files f LEFT JOIN folders d ON d.id = f.folder_id `
 
 func scanFile(row interface{ Scan(...any) error }) (domain.File, error) {
 	var f domain.File
 	var created int64
-	err := row.Scan(&f.ID, &f.PublicID, &f.Name, &f.MIME, &f.Size, &f.SHA256, &f.FolderID, &f.Folder, &f.Status, &created)
+	var drivers string
+	var attempts sql.NullInt64
+	err := row.Scan(&f.ID, &f.PublicID, &f.Name, &f.MIME, &f.Size, &f.SHA256, &f.FolderID, &f.Folder, &f.Status, &created,
+		&drivers, &attempts)
 	if errors.Is(err, sql.ErrNoRows) {
 		return f, domain.ErrNotFound
 	}
 	f.CreatedAt = time.UnixMilli(created).UTC()
+	if drivers != "" {
+		f.Drivers = strings.Split(drivers, ",")
+	}
+	f.CopyQueued, f.CopyAttempts = attempts.Valid, int(attempts.Int64)
 	return f, err
 }
 
-// CreateFile mencatat file beserta satu replikanya sekaligus. Hasilnya
-// domain.ErrDuplicateHash kalau file aktif dengan hash yang sama sudah ada.
-func (r *Repository) CreateFile(ctx context.Context, f domain.File, replica domain.Replica) error {
+// CreateFile mencatat file beserta satu replikanya sekaligus, dan mengantrekan
+// salinannya ke setiap driver di copyTo. Hasilnya domain.ErrDuplicateHash kalau
+// file aktif dengan hash yang sama sudah ada.
+func (r *Repository) CreateFile(ctx context.Context, f domain.File, replica domain.Replica, copyTo ...string) error {
 	return r.inTx(ctx, func(tx *sql.Tx) error {
 		// Transaksi selalu immediate, jadi tidak ada penulis lain di antara
 		// pemeriksaan ini dan INSERT.
@@ -143,25 +153,39 @@ func (r *Repository) CreateFile(ctx context.Context, f domain.File, replica doma
 		if err != nil {
 			return err
 		}
-		res, err = tx.ExecContext(ctx,
-			`INSERT INTO replicas (file_id, driver, created_at) VALUES (?, ?, ?)`, fileID, replica.Driver, created)
-		if err != nil {
+		if err := addReplica(ctx, tx, fileID, replica, f.CreatedAt); err != nil {
 			return err
 		}
-		replicaID, err := res.LastInsertId()
-		if err != nil {
-			return err
-		}
-		for _, p := range replica.Parts {
+		for _, driver := range copyTo {
 			_, err := tx.ExecContext(ctx,
-				`INSERT INTO parts (replica_id, part_index, size, sha256, metadata) VALUES (?, ?, ?, ?, ?)`,
-				replicaID, p.Index, p.Size, p.SHA256, string(p.Metadata))
+				`INSERT INTO copy_jobs (file_id, driver, next_at) VALUES (?, ?, ?)`, fileID, driver, created)
 			if err != nil {
 				return err
 			}
 		}
 		return nil
 	})
+}
+
+func addReplica(ctx context.Context, tx *sql.Tx, fileID int64, replica domain.Replica, now time.Time) error {
+	res, err := tx.ExecContext(ctx,
+		`INSERT INTO replicas (file_id, driver, created_at) VALUES (?, ?, ?)`, fileID, replica.Driver, now.UnixMilli())
+	if err != nil {
+		return err
+	}
+	replicaID, err := res.LastInsertId()
+	if err != nil {
+		return err
+	}
+	for _, p := range replica.Parts {
+		_, err := tx.ExecContext(ctx,
+			`INSERT INTO parts (replica_id, part_index, size, sha256, metadata) VALUES (?, ?, ?, ?, ?)`,
+			replicaID, p.Index, p.Size, p.SHA256, string(p.Metadata))
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // FileByPublicID mengembalikan file dengan status apa pun.

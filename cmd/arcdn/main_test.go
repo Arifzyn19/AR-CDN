@@ -14,8 +14,11 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 
+	"github.com/Arifzyn19/AR-CDN/internal/cache"
 	"github.com/Arifzyn19/AR-CDN/internal/config"
 	"github.com/Arifzyn19/AR-CDN/internal/repository"
+	"github.com/Arifzyn19/AR-CDN/internal/service"
+	"github.com/Arifzyn19/AR-CDN/internal/storage/s3/s3test"
 	"github.com/Arifzyn19/AR-CDN/internal/storage/telegram/telegramtest"
 )
 
@@ -152,6 +155,105 @@ func TestVerifyAndReviewWithTelegram(t *testing.T) {
 	}
 	if srv.Messages() != 3 {
 		t.Errorf("%d pesan tersisa", srv.Messages())
+	}
+}
+
+func TestFilesSurviveTelegramOutage(t *testing.T) {
+	tg, second := telegramtest.New(), s3test.New()
+	defer tg.Close()
+	defer second.Close()
+	original := telegramAPIURL
+	telegramAPIURL = tg.URL
+	defer func() { telegramAPIURL = original }()
+
+	env := map[string]string{
+		"ARCDN_PANEL_PASSWORD_HASH": testHash, "ARCDN_IMAGE_BASE_URL": "http://img.test", "ARCDN_VIDEO_BASE_URL": "http://vid.test",
+		"ARCDN_DATA_DIR": t.TempDir(), "ARCDN_STORAGE_DRIVER": "telegram",
+		"ARCDN_TELEGRAM_BOT_TOKEN": telegramtest.Token, "ARCDN_TELEGRAM_CHANNEL_ID": strconv.Itoa(telegramtest.ChannelID),
+		"ARCDN_TELEGRAM_SEND_INTERVAL": "1ms",
+		"ARCDN_S3_ENDPOINT":            second.URL, "ARCDN_S3_REGION": s3test.Region, "ARCDN_S3_BUCKET": s3test.Bucket,
+		"ARCDN_S3_ACCESS_KEY_ID": s3test.AccessKey, "ARCDN_S3_SECRET_ACCESS_KEY": s3test.SecretKey,
+	}
+	getenv := func(k string) string { return env[k] }
+	var log bytes.Buffer
+	openAll := func() *service.Files {
+		t.Helper()
+		cfg, err := config.Load(getenv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		repo, err := repository.Open(t.Context(), cfg.DatabasePath())
+		if err != nil {
+			t.Fatal(err)
+		}
+		files, closeStorage, err := openFiles(cfg, repo, slog.New(slog.NewJSONHandler(&log, nil)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, err := cache.Open(t.TempDir(), 100<<20, slog.New(slog.DiscardHandler)) // selalu kosong
+		if err != nil {
+			t.Fatal(err)
+		}
+		files.UseCache(c)
+		t.Cleanup(func() { closeStorage(); repo.Close() })
+		return files
+	}
+	cli := func(args ...string) (string, error) {
+		var out bytes.Buffer
+		err := run(t.Context(), args, getenv, nil, &out, &out)
+		return out.String(), err
+	}
+
+	// File ini diunggah sebelum salinan kedua dinyalakan. Ukurannya 3 part di Telegram.
+	content := append([]byte("\x00\x00\x00\x14ftypisom\x00\x00\x02\x00mp41"), bytes.Repeat([]byte("0123456789abcdefg"), (40<<20)/17)...)
+	f, _, err := openAll().Upload(t.Context(), "lama.mp4", 0, bytes.NewReader(content))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cli("copy", "status"); err == nil {
+		t.Error("salinan kedua seharusnya mati secara default")
+	}
+	env["ARCDN_S3_ENABLED"] = "true"
+	if out, err := cli("copy", "add", "-limit", "5"); err != nil || !strings.Contains(out, "1 file diantrekan") {
+		t.Fatalf("copy add: %q, %v", out, err)
+	}
+
+	files := openAll()
+	ctx, stop := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { defer close(done); files.RunCopies(ctx) }()
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if s, err := files.CopyStats(t.Context()); err != nil || time.Now().After(deadline) {
+			t.Fatalf("%+v, %v", s, err)
+		} else if s.Copied == 1 {
+			break
+		}
+	}
+	stop()
+	<-done
+	if out, err := cli("copy", "status"); err != nil || !strings.Contains(out, "Sudah disalin   1\n") {
+		t.Errorf("copy status: %q, %v", out, err)
+	}
+	if out, err := cli("verify", f.PublicID); err != nil {
+		t.Errorf("verify: %q, %v", out, err)
+	}
+
+	tg.FailWhen(func(string, int) *telegramtest.Failure {
+		return &telegramtest.Failure{Code: 401, Description: "Unauthorized"}
+	})
+	files = openAll()
+	body, err := files.Content(t.Context(), f)
+	if err != nil {
+		t.Fatalf("file tidak bisa dibuka tanpa Telegram: %v", err)
+	}
+	defer body.Close()
+	if got, err := io.ReadAll(body); err != nil || !bytes.Equal(got, content) {
+		t.Errorf("isi berbeda: %d byte, %v", len(got), err)
+	}
+	for _, secret := range []string{telegramtest.Token, s3test.SecretKey, s3test.AccessKey} {
+		if strings.Contains(log.String(), secret) {
+			t.Error("kredensial bocor ke log")
+		}
 	}
 }
 

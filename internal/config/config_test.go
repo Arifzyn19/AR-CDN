@@ -134,3 +134,40 @@ func TestProxyAndBackupConfig(t *testing.T) {
 		}
 	}
 }
+
+func TestS3Config(t *testing.T) {
+	base := map[string]string{
+		"ARCDN_DATA_DIR": t.TempDir(), "ARCDN_S3_ENABLED": "true", "ARCDN_S3_ENDPOINT": "https://akun.r2.cloudflarestorage.com/",
+		"ARCDN_S3_REGION": "auto", "ARCDN_S3_BUCKET": "cadangan", "ARCDN_S3_ACCESS_KEY_ID": "kunci-akses", "ARCDN_S3_SECRET_ACCESS_KEY": "kunci-rahasia",
+	}
+	load := func(name, value string) (Config, error) {
+		return Load(func(k string) string {
+			if k == name {
+				return value
+			}
+			return env(base)(k)
+		})
+	}
+	cfg, err := load("", "")
+	if err != nil || !cfg.S3.Enabled || cfg.S3.Endpoint != "https://akun.r2.cloudflarestorage.com" || cfg.S3.SecretKey.Reveal() != "kunci-rahasia" {
+		t.Fatalf("%+v, %v", cfg.S3, err)
+	}
+	asJSON, _ := json.Marshal(cfg)
+	if all := fmt.Sprintf("%v %+v %#v %s", cfg, cfg, cfg, asJSON); strings.Contains(all, "kunci-") {
+		t.Errorf("kredensial ikut tercetak: %s", all)
+	}
+	// Dimatikan, tapi salinan lama tetap bisa dibaca.
+	if cfg, err := load("ARCDN_S3_ENABLED", ""); err != nil || cfg.S3.Enabled || cfg.S3.Bucket != "cadangan" {
+		t.Errorf("%+v, %v", cfg.S3, err)
+	}
+	for _, bad := range [][2]string{
+		{"ARCDN_S3_ENABLED", "ya"}, {"ARCDN_S3_ENDPOINT", ""}, {"ARCDN_S3_ENDPOINT", "http://s3.example.com"},
+		{"ARCDN_S3_ENDPOINT", "https://akun.r2.cloudflarestorage.com/cadangan"}, {"ARCDN_S3_REGION", ""}, {"ARCDN_S3_BUCKET", "a/b"},
+		{"ARCDN_S3_ACCESS_KEY_ID", ""}, {"ARCDN_S3_SECRET_ACCESS_KEY", "kunci-rahasia salah"},
+	} {
+		_, err := load(bad[0], bad[1])
+		if err == nil || !strings.Contains(err.Error(), bad[0]) || strings.Contains(err.Error(), "kunci-") {
+			t.Errorf("%v: %v", bad, err)
+		}
+	}
+}

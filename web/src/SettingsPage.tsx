@@ -34,7 +34,7 @@ function Section({ title, action, children }: { title: string; action?: ReactNod
   )
 }
 
-const driverName: Record<string, string> = { local: 'Disk lokal', telegram: 'Telegram', discord: 'Discord' }
+const driverName: Record<string, string> = { local: 'Disk lokal', telegram: 'Telegram', s3: 'S3' }
 
 function Placeholder({ label }: { label: string }) {
   return <div role="status" aria-label={label} className="pulse h-28 rounded-lg bg-soft" />
@@ -65,10 +65,19 @@ function Usage() {
             <li key={s.driver} className="flex min-h-12 items-center gap-3 border-t border-line">
               {s.ok ? <CircleCheck size={20} aria-hidden /> : <CircleAlert size={20} aria-hidden />}
               <span className="flex-1 font-medium">{driverName[s.driver] ?? s.driver}</span>
-              <span className={s.ok ? 'text-mute' : 'font-semibold'}>{s.ok ? (s.primary ? 'Aktif' : 'Siap, untuk file lama') : 'Bermasalah, lihat log'}</span>
+              <span className={s.ok ? 'text-mute' : 'font-semibold'}>{s.ok ? (s.primary ? 'Aktif' : s.copies ? 'Salinan kedua' : 'Siap, untuk file lama') : 'Bermasalah, lihat log'}</span>
             </li>
           ))}
         </ul>
+        {data.copies && (
+          <p>
+            Salinan kedua: {data.copies.copied.toLocaleString('id-ID')} selesai, {data.copies.waiting.toLocaleString('id-ID')} menunggu.
+            {data.copies.missing > 0 && ` ${data.copies.missing.toLocaleString('id-ID')} file lama belum diantrekan. Jalankan arcdn copy add di server.`}
+          </p>
+        )}
+        {data.copies && data.copies.failing > 0 && (
+          <ErrorText>{`${data.copies.failing} file gagal disalin dan akan dicoba lagi. Lihat sebabnya di server dengan perintah arcdn copy status.`}</ErrorText>
+        )}
         {data.leftovers > 0 && (
           <ErrorText>{`${data.leftovers} bagian file gagal dihapus dari storage. Tinjau di server dengan perintah arcdn review list.`}</ErrorText>
         )}

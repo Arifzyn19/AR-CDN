@@ -2,7 +2,7 @@
 
 ## Konteks
 
-CDN pribadi untuk satu pemilik. Isinya gambar dan video kecil. File asli disimpan di channel Telegram privat, dan nanti dicadangkan ke Discord. Pengunjung hanya mengakses domain milik sendiri dan tidak pernah melihat URL Telegram atau Discord.
+CDN pribadi untuk satu pemilik. Isinya gambar dan video kecil. File asli disimpan di channel Telegram privat, dan bisa disalin ke storage S3 kedua (AWS S3, Cloudflare R2, atau Backblaze B2). Pengunjung hanya mengakses domain milik sendiri dan tidak pernah melihat URL Telegram atau S3.
 
 ## Stack
 
@@ -25,8 +25,8 @@ CDN pribadi untuk satu pemilik. Isinya gambar dan video kecil. File asli disimpa
 
 ## Aturan keamanan
 
-- Token bot dan hash password hanya dari env. API token hanya disimpan sebagai hash di database dan ditampilkan sekali saat dibuat.
-- Token bot, API token, dan password jangan pernah masuk ke log, respons, pesan error, atau git. Satu-satunya pengecualian: API token baru ditampilkan sekali saat dibuat.
+- Token bot, kunci S3, dan hash password hanya dari env. API token hanya disimpan sebagai hash di database dan ditampilkan sekali saat dibuat.
+- Token bot, kunci S3, API token, dan password jangan pernah masuk ke log, respons, pesan error, atau git. Satu-satunya pengecualian: API token baru ditampilkan sekali saat dibuat.
 - URL download Telegram memuat token bot. Perlakukan sebagai rahasia, termasuk saat membungkus error dari HTTP client.
 - Tipe file ditentukan dari isi file, bukan ekstensi atau header kiriman klien.
 - Tipe yang diizinkan: JPEG, PNG, WebP, GIF, AVIF, MP4, WebM. SVG dan HTML ditolak karena bisa memuat script.
@@ -37,4 +37,4 @@ CDN pribadi untuk satu pemilik. Isinya gambar dan video kecil. File asli disimpa
 - Stream data. Jangan memuat file utuh ke memori.
 - Kerjakan hanya phase yang diminta.
 - Setiap phase punya test, dan semua test harus lolos sebelum dinyatakan selesai.
-- Test tidak boleh memanggil Telegram atau Discord asli. Pakai server tiruan.
+- Test tidak boleh memanggil Telegram atau S3 asli. Pakai server tiruan.

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"iter"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -32,7 +33,21 @@ func hashOf(s string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func source(calls *atomic.Int32, content string) OpenFunc {
+type openFunc func(context.Context) (io.ReadCloser, error)
+
+func from(opens ...openFunc) Sources {
+	return func(ctx context.Context) iter.Seq2[io.ReadCloser, error] {
+		return func(yield func(io.ReadCloser, error) bool) {
+			for _, open := range opens {
+				if !yield(open(ctx)) {
+					return
+				}
+			}
+		}
+	}
+}
+
+func source(calls *atomic.Int32, content string) openFunc {
 	return func(context.Context) (io.ReadCloser, error) {
 		calls.Add(1)
 		return io.NopCloser(strings.NewReader(content)), nil
@@ -43,7 +58,7 @@ func source(calls *atomic.Int32, content string) OpenFunc {
 func get(t *testing.T, c *Cache, key, content string) (fetched bool) {
 	t.Helper()
 	var calls atomic.Int32
-	f, err := c.Get(context.Background(), key, int64(len(content)), hashOf(content), source(&calls, content))
+	f, err := c.Get(context.Background(), key, int64(len(content)), hashOf(content), from(source(&calls, content)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,9 +134,9 @@ func TestBadContentIsNeverServedOrKept(t *testing.T) {
 		"kelebihan":  strings.NewReader("halohalo"),
 		"error baca": io.MultiReader(strings.NewReader("ha"), errReader{broken}),
 	} {
-		_, err := c.Get(context.Background(), "a", 4, hashOf("halo"), func(context.Context) (io.ReadCloser, error) {
+		_, err := c.Get(context.Background(), "a", 4, hashOf("halo"), from(func(context.Context) (io.ReadCloser, error) {
 			return io.NopCloser(src), nil
-		})
+		}))
 		if err == nil {
 			t.Errorf("%s: isi rusak tersaji", name)
 		}
@@ -159,13 +174,13 @@ func TestConcurrentRequestsFetchOnce(t *testing.T) {
 	// Peminta pertama pergi. Pengambilan harus tetap selesai untuk yang lain.
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := c.Get(ctx, "a", 4, hashOf("halo"), slow); !errors.Is(err, context.Canceled) {
+	if _, err := c.Get(ctx, "a", 4, hashOf("halo"), from(slow)); !errors.Is(err, context.Canceled) {
 		t.Fatalf("error = %v", err)
 	}
 	var wg sync.WaitGroup
 	for range 50 {
 		wg.Go(func() {
-			f, err := c.Get(context.Background(), "a", 4, hashOf("halo"), slow)
+			f, err := c.Get(context.Background(), "a", 4, hashOf("halo"), from(slow))
 			if err != nil {
 				t.Error(err)
 				return
@@ -186,10 +201,10 @@ func TestRemove(t *testing.T) {
 	get(t, c, "a", "halo")
 	c.Remove("a")
 	c.Remove("tidakada")
-	_, err := c.Get(context.Background(), "a", 4, hashOf("halo"), func(context.Context) (io.ReadCloser, error) {
+	_, err := c.Get(context.Background(), "a", 4, hashOf("halo"), from(func(context.Context) (io.ReadCloser, error) {
 		c.Remove("a") // dihapus selagi diambil
 		return io.NopCloser(strings.NewReader("halo")), nil
-	})
+	}))
 	if !errors.Is(err, domain.ErrNotFound) {
 		t.Errorf("error = %v", err)
 	}
@@ -204,5 +219,29 @@ func TestInvalidKeys(t *testing.T) {
 		if _, err := c.Get(context.Background(), key, 4, "", nil); err == nil {
 			t.Errorf("kunci %q diterima", key)
 		}
+	}
+}
+
+func TestNextSourceIsUsedWhenOneFails(t *testing.T) {
+	dir := t.TempDir()
+	c := open(t, dir, 100)
+	var unused atomic.Int32
+	mati := func(context.Context) (io.ReadCloser, error) { return nil, errors.New("mati") }
+	putus := func(context.Context) (io.ReadCloser, error) {
+		return io.NopCloser(io.MultiReader(strings.NewReader("ha"), errReader{errors.New("putus")})), nil
+	}
+	var calls atomic.Int32
+	f, err := c.Get(context.Background(), "a", 4, hashOf("halo"),
+		from(mati, putus, source(&calls, "rusak"), source(&calls, "halo"), source(&unused, "halo")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if b, _ := io.ReadAll(f); string(b) != "halo" || unused.Load() != 0 || names(t, dir) != "a" {
+		t.Errorf("isi %q, sumber terakhir dipanggil %d kali, folder %q", b, unused.Load(), names(t, dir))
+	}
+	_, err = c.Get(context.Background(), "b", 4, hashOf("halo"), from(mati, putus))
+	if err == nil || !strings.Contains(err.Error(), "mati") || !strings.Contains(err.Error(), "putus") {
+		t.Errorf("error = %v", err)
 	}
 }

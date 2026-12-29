@@ -7,6 +7,8 @@ export type CdnFile = {
   folder_id: number | null
   folder: string | null
   created_at: string
+  /** Keadaan salinan kedua. null kalau fiturnya mati. */
+  copy: 'done' | 'waiting' | 'failing' | 'missing' | null
 }
 export type Folder = { id: number; name: string; files: number }
 export type Token = { id: number; name: string; created_at: string; revoked_at: string | null }
@@ -16,7 +18,8 @@ export type Status = {
   files: number
   bytes: number
   leftovers: number
-  storage: { driver: string; primary: boolean; ok: boolean }[]
+  storage: { driver: string; primary: boolean; copies: boolean; ok: boolean }[]
+  copies: { copied: number; waiting: number; failing: number; missing: number } | null
   cache_used: number
   cache_max: number
   cache_files: number
@@ -79,6 +82,7 @@ export const api = {
   logout: () => request<void>('DELETE', '/session'),
 
   files: (query: URLSearchParams) => request<FileList>('GET', `/files?${query}`),
+  copyFile: (id: string) => request<{ file: CdnFile }>('POST', `/files/${id}/copy`).then((r) => r.file),
   moveFiles: (ids: string[], folderId: number | null) =>
     request<{ moved: number }>('PATCH', '/files', { ids, folder_id: folderId }),
   /** Mengembalikan jumlah part yang tertinggal di storage. */

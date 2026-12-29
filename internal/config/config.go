@@ -51,6 +51,22 @@ type Telegram struct {
 	SendInterval time.Duration
 }
 
+// S3 kosong (Bucket == "") kalau storage S3 tidak dikonfigurasi. Kredensial tanpa
+// Enabled hanya dipakai untuk membaca dan menghapus salinan yang sudah ada.
+type S3 struct {
+	Enabled   bool // salin file baru ke S3
+	Endpoint  string
+	Region    string
+	Bucket    string
+	AccessKey Secret
+	SecretKey Secret
+}
+
+var (
+	bucketFormat = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.-]{1,61}[A-Za-z0-9]$`)
+	regionFormat = regexp.MustCompile(`^[a-z0-9-]+$`)
+)
+
 // Config adalah seluruh konfigurasi yang sudah divalidasi.
 type Config struct {
 	Addr            string
@@ -68,6 +84,7 @@ type Config struct {
 	CacheMaxSize    int64    // byte
 	StorageDriver   string   // driver untuk file baru
 	Telegram        Telegram
+	S3              S3
 	BackupRecipient string // kunci publik, kosong kalau backup belum disiapkan
 	BackupKeep      int
 }
@@ -214,10 +231,51 @@ func Load(getenv func(string) string) (Config, error) {
 		}
 	}
 
+	s3, s3Errs := loadS3(getenv)
+	cfg.S3 = s3
+	errs = append(errs, s3Errs...)
+
 	if len(errs) > 0 {
 		return Config{}, errors.Join(errs...)
 	}
 	return cfg, nil
+}
+
+// loadS3 tidak pernah menyebut nilai kredensial di pesan error.
+func loadS3(getenv func(string) string) (cfg S3, errs []error) {
+	switch getenv("ARCDN_S3_ENABLED") {
+	case "", "false":
+	case "true":
+		cfg.Enabled = true
+	default:
+		errs = append(errs, errors.New("ARCDN_S3_ENABLED harus true atau false"))
+	}
+	endpoint, key, secret := getenv("ARCDN_S3_ENDPOINT"), getenv("ARCDN_S3_ACCESS_KEY_ID"), getenv("ARCDN_S3_SECRET_ACCESS_KEY")
+	cfg.Region, cfg.Bucket = getenv("ARCDN_S3_REGION"), getenv("ARCDN_S3_BUCKET")
+	if !cfg.Enabled && endpoint+key+secret+cfg.Region+cfg.Bucket == "" {
+		return cfg, errs
+	}
+
+	origin, ok := parseOrigin(endpoint)
+	// HTTP polos hanya masuk akal untuk server di mesin yang sama.
+	if u, err := url.Parse(origin); !ok || err != nil || (u.Scheme != "https" && u.Hostname() != "localhost" && u.Hostname() != "127.0.0.1") {
+		errs = append(errs, errors.New("ARCDN_S3_ENDPOINT harus berupa alamat https tanpa nama bucket, misalnya https://ID_AKUN.r2.cloudflarestorage.com"))
+	}
+	cfg.Endpoint = origin
+	if !regionFormat.MatchString(cfg.Region) {
+		errs = append(errs, errors.New("ARCDN_S3_REGION wajib diisi: auto untuk R2, atau region yang tertulis di endpoint B2 dan AWS, misalnya us-east-005"))
+	}
+	if !bucketFormat.MatchString(cfg.Bucket) {
+		errs = append(errs, errors.New("ARCDN_S3_BUCKET kosong atau formatnya salah"))
+	}
+	if key == "" || strings.ContainsAny(key, " \t\r\n/,") {
+		errs = append(errs, errors.New("ARCDN_S3_ACCESS_KEY_ID kosong atau formatnya salah"))
+	}
+	if secret == "" || strings.ContainsAny(secret, " \t\r\n") {
+		errs = append(errs, errors.New("ARCDN_S3_SECRET_ACCESS_KEY kosong atau formatnya salah"))
+	}
+	cfg.AccessKey, cfg.SecretKey = Secret(key), Secret(secret)
+	return cfg, errs
 }
 
 // parsePrefix menerima satu IP atau CIDR. Rentang yang mencakup semua alamat

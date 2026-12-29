@@ -1,4 +1,4 @@
-import { Check, ExternalLink, FolderInput, Pencil, Plus, Trash2, X } from 'lucide-react'
+import { Check, ExternalLink, FolderInput, Pencil, Plus, RefreshCw, Trash2, X } from 'lucide-react'
 import { useState } from 'react'
 import { api, ApiError, type CdnFile, type Folder } from './api'
 import { formatDateTime, formatSize, formatType, isVideo, toHtml, toMarkdown } from './format'
@@ -6,6 +6,31 @@ import { useAction, type useLoad } from './hooks'
 import { Button, buttonClass, CopyButton, Dialog, ErrorText, IconButton, inputClass } from './ui'
 
 type Folders = Pick<ReturnType<typeof useLoad<Folder[]>>, 'data' | 'error' | 'reload'>
+
+const copyText = {
+  done: 'Sudah ada',
+  waiting: 'Sedang disalin',
+  failing: 'Gagal, akan dicoba lagi',
+  missing: 'Belum ada',
+}
+
+function SecondCopy({ file }: { file: CdnFile }) {
+  const [state, setState] = useState(file.copy)
+  const { busy, error, run } = useAction()
+  return (
+    <div className="flex flex-col gap-2">
+      <p role="status" className="text-[15px]">
+        <span className="text-mute">Salinan kedua:</span> {state && copyText[state]}
+      </p>
+      {state !== 'waiting' && (
+        <Button icon={RefreshCw} busy={busy} className="self-start" onClick={() => run(async () => setState((await api.copyFile(file.id)).copy))}>
+          {state === 'missing' ? 'Salin sekarang' : 'Salin ulang'}
+        </Button>
+      )}
+      <ErrorText>{error}</ErrorText>
+    </div>
+  )
+}
 
 export function DetailDialog({ file, onClose, onMove, onDelete }: { file: CdnFile; onClose: () => void; onMove: () => void; onDelete: () => void }) {
   return (
@@ -42,6 +67,7 @@ export function DetailDialog({ file, onClose, onMove, onDelete }: { file: CdnFil
             <dt>Folder</dt>
             <dd>{file.folder ?? 'Tanpa folder'}</dd>
           </dl>
+          {file.copy && <SecondCopy file={file} />}
           <div className="flex gap-2 md:mt-auto">
             <a href={file.url} target="_blank" rel="noreferrer" aria-label="Buka di tab baru" title="Buka di tab baru" className={buttonClass('outline', true)}>
               <ExternalLink size={20} aria-hidden />

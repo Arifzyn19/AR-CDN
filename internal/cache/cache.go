@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"iter"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -36,8 +37,10 @@ const (
 // Kunci menjadi nama file, jadi bentuknya dibatasi ketat.
 var validKey = regexp.MustCompile(`^[a-z0-9]{1,64}$`)
 
-// OpenFunc membuka isi file dari storage.
-type OpenFunc func(ctx context.Context) (io.ReadCloser, error)
+// Sources menghasilkan isi file dari setiap tempat penyimpanannya, sesuai urutan
+// yang sebaiknya dicoba. Sumber berikutnya hanya diminta kalau yang sebelumnya
+// gagal atau isinya rusak.
+type Sources func(ctx context.Context) iter.Seq2[io.ReadCloser, error]
 
 type Cache struct {
 	dir     string
@@ -104,16 +107,16 @@ func Open(dir string, maxSize int64, log *slog.Logger) (*Cache, error) {
 	return c, nil
 }
 
-// Get mengembalikan isi file dari cache. Kalau belum ada, isinya diambil lewat
-// open dan hash-nya dicocokkan lebih dulu. Permintaan bersamaan untuk kunci
-// yang sama hanya memanggil open sekali.
-func (c *Cache) Get(ctx context.Context, key string, size int64, sha256 string, open OpenFunc) (*os.File, error) {
+// Get mengembalikan isi file dari cache. Kalau belum ada, isinya diambil dari
+// sources dan hash-nya dicocokkan lebih dulu. Permintaan bersamaan untuk kunci
+// yang sama hanya mengambil sekali.
+func (c *Cache) Get(ctx context.Context, key string, size int64, sha256 string, sources Sources) (*os.File, error) {
 	if !validKey.MatchString(key) {
 		return nil, fmt.Errorf("kunci cache tidak valid: %q", key)
 	}
 	// Perulangan hanya terjadi kalau file langsung terbuang sebelum sempat dibuka.
 	for range maxAttempts {
-		f, pending := c.lookup(key, size, sha256, open)
+		f, pending := c.lookup(key, size, sha256, sources)
 		if f != nil {
 			return f, nil
 		}
@@ -132,7 +135,7 @@ func (c *Cache) Get(ctx context.Context, key string, size int64, sha256 string, 
 // lookup membuka file dari cache, atau mengembalikan pengambilan yang sedang
 // berjalan. Keduanya diputuskan dalam satu kunci supaya tidak ada pengambilan
 // ganda.
-func (c *Cache) lookup(key string, size int64, sha256 string, open OpenFunc) (*os.File, *fetch) {
+func (c *Cache) lookup(key string, size int64, sha256 string, sources Sources) (*os.File, *fetch) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if el, ok := c.entries[key]; ok {
@@ -147,7 +150,7 @@ func (c *Cache) lookup(key string, size int64, sha256 string, open OpenFunc) (*o
 	}
 	pending := &fetch{done: make(chan struct{})}
 	c.fetches[key] = pending
-	go c.run(pending, key, size, sha256, open)
+	go c.run(pending, key, size, sha256, sources)
 	return nil, pending
 }
 
@@ -169,10 +172,10 @@ func (c *Cache) openEntry(e *entry, size int64) *os.File {
 	return f
 }
 
-func (c *Cache) run(pending *fetch, key string, size int64, sha256 string, open OpenFunc) {
+func (c *Cache) run(pending *fetch, key string, size int64, sha256 string, sources Sources) {
 	ctx, cancel := context.WithTimeout(context.Background(), fetchTimeout)
 	defer cancel()
-	temp, err := c.download(ctx, size, sha256, open)
+	temp, err := c.download(ctx, size, sha256, sources)
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -194,13 +197,30 @@ func (c *Cache) run(pending *fetch, key string, size int64, sha256 string, open 
 	close(pending.done)
 }
 
-// download menulis isi file ke file sementara dan memeriksanya. Kalau gagal,
-// tidak ada file yang tertinggal.
-func (c *Cache) download(ctx context.Context, size int64, wantHash string, open OpenFunc) (_ string, err error) {
-	src, err := open(ctx)
-	if err != nil {
-		return "", err
+// download mencoba setiap sumber sampai ada yang isinya benar.
+func (c *Cache) download(ctx context.Context, size int64, wantHash string, sources Sources) (string, error) {
+	var errs []error
+	for src, err := range sources(ctx) {
+		if err == nil {
+			var temp string
+			if temp, err = c.store(src, size, wantHash); err == nil {
+				if len(errs) > 0 {
+					c.log.Warn("isi file diambil dari salinan lain", "error", errors.Join(errs...))
+				}
+				return temp, nil
+			}
+		}
+		errs = append(errs, err)
 	}
+	if len(errs) == 0 {
+		return "", errors.New("file tidak punya sumber")
+	}
+	return "", errors.Join(errs...)
+}
+
+// store menulis src ke file sementara dan memeriksanya. Kalau gagal, tidak ada
+// file yang tertinggal.
+func (c *Cache) store(src io.ReadCloser, size int64, wantHash string) (_ string, err error) {
 	defer src.Close()
 
 	tmp, err := os.CreateTemp(c.dir, tempPrefix+"*")

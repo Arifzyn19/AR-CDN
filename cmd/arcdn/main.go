@@ -30,6 +30,7 @@ import (
 	"github.com/Arifzyn19/AR-CDN/internal/service"
 	"github.com/Arifzyn19/AR-CDN/internal/storage"
 	"github.com/Arifzyn19/AR-CDN/internal/storage/local"
+	"github.com/Arifzyn19/AR-CDN/internal/storage/s3"
 	"github.com/Arifzyn19/AR-CDN/internal/storage/telegram"
 )
 
@@ -44,6 +45,9 @@ const usage = `Pemakaian:
   arcdn backup key                 Membuat pasangan kunci backup
   arcdn restore FILE               Memulihkan database, kunci rahasia dibaca dari stdin
   arcdn verify ID...               Mengunduh file dari storage dan mencocokkan hash
+  arcdn copy status                Menampilkan keadaan salinan kedua
+  arcdn copy add [-limit N]        Mengantrekan N file lama untuk disalin oleh server
+  arcdn copy add -all              Mengantrekan ulang semua file, setelah pindah bucket
   arcdn review list                Menampilkan sisa file di storage yang gagal dihapus
   arcdn review retry               Mencoba menghapus lagi semua sisa itu
   arcdn review done ID             Menandai sisa yang sudah dihapus manual
@@ -77,7 +81,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdin i
 	if slices.Equal(args, []string{"backup", "key"}) {
 		return runBackupKey(stdout, stderr)
 	}
-	if len(args) == 0 || !slices.Contains([]string{"serve", "config", "backup", "restore", "token", "verify", "review"}, args[0]) {
+	if len(args) == 0 || !slices.Contains([]string{"serve", "config", "backup", "restore", "token", "verify", "review", "copy"}, args[0]) {
 		return errUsage
 	}
 	cfg, err := config.Load(getenv)
@@ -141,6 +145,8 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdin i
 		return runVerify(ctx, args[1:], files, stdout)
 	case "review":
 		return runReview(ctx, args[1:], files, stdout)
+	case "copy":
+		return runCopy(ctx, args[1:], files, stdout, stderr)
 	}
 	if len(args) > 1 {
 		return errUsage
@@ -176,10 +182,32 @@ func openFiles(cfg config.Config, repo *repository.Repository, log *slog.Logger)
 			slices.Reverse(drivers)
 		}
 	}
+	if cfg.S3.Bucket != "" {
+		second, err := s3.New(s3.Options{
+			Endpoint:  cfg.S3.Endpoint,
+			Region:    cfg.S3.Region,
+			Bucket:    cfg.S3.Bucket,
+			AccessKey: cfg.S3.AccessKey.Reveal(),
+			SecretKey: cfg.S3.SecretKey.Reveal(),
+			PartSize:  s3.DefaultPartSize,
+			Log:       log,
+		})
+		if err != nil {
+			closeStorage()
+			return nil, nil, err
+		}
+		drivers = append(drivers, second)
+	}
 	files, err := service.NewFiles(repo, cfg.TempDir(), cfg.MaxFileSize, log, drivers[0], drivers[1:]...)
 	if err != nil {
 		closeStorage()
 		return nil, nil, err
+	}
+	if cfg.S3.Enabled {
+		if err := files.EnableCopies("s3"); err != nil {
+			closeStorage()
+			return nil, nil, err
+		}
 	}
 	return files, closeStorage, nil
 }
@@ -226,6 +254,14 @@ func serve(ctx context.Context, cfg config.Config, files *service.Files, tokens 
 		ErrorLog:     slog.NewLogLogger(log.Handler(), slog.LevelWarn),
 	}
 
+	copyCtx, stopCopies := context.WithCancel(ctx)
+	copiesDone := make(chan struct{})
+	go func() {
+		defer close(copiesDone)
+		files.RunCopies(copyCtx)
+	}()
+	defer stopCopies()
+
 	failed := make(chan error, 1)
 	go func() { failed <- srv.Serve(listener) }()
 	log.Info("server berjalan", "addr", listener.Addr().String(), "storage", cfg.StorageDriver)
@@ -250,6 +286,12 @@ func serve(ctx context.Context, cfg config.Config, files *service.Files, tokens 
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		srv.Close()
 		return fmt.Errorf("masih ada request saat batas waktu berhenti habis: %w", err)
+	}
+	// Salinan yang terputus membersihkan sisanya dulu sebelum database ditutup.
+	select {
+	case <-copiesDone:
+	case <-shutdownCtx.Done():
+		return errors.New("penyalinan masih berjalan saat batas waktu berhenti habis")
 	}
 	return nil
 }
@@ -335,6 +377,56 @@ func runReview(ctx context.Context, args []string, files *service.Files, stdout 
 			return err
 		}
 		fmt.Fprintf(stdout, "Sisa %d ditandai beres.\n", id)
+		return nil
+	}
+	return errUsage
+}
+
+func runCopy(ctx context.Context, args []string, files *service.Files, stdout, stderr io.Writer) error {
+	if len(args) == 0 {
+		return errUsage
+	}
+	switch args[0] {
+	case "status":
+		if len(args) > 1 {
+			return errUsage
+		}
+		s, err := files.CopyStats(ctx)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(stdout, "Sudah disalin   %d\nMenunggu        %d\nGagal, diulang  %d\nBelum diantre   %d\n",
+			s.Copied, s.Waiting, s.Failing, s.Missing)
+		if s.LastError != "" {
+			fmt.Fprintln(stdout, "Kegagalan terakhir:", strings.ReplaceAll(s.LastError, "\n", "; "))
+		}
+		return nil
+
+	case "add":
+		flags := flag.NewFlagSet("copy add", flag.ContinueOnError)
+		flags.SetOutput(stderr)
+		limit := flags.Int("limit", 100, "jumlah file terbanyak yang diantrekan")
+		all := flags.Bool("all", false, "salin ulang semua file, termasuk yang sudah punya salinan")
+		if err := flags.Parse(args[1:]); err != nil {
+			return err
+		}
+		if flags.NArg() > 0 {
+			return errUsage
+		}
+		if *limit < 1 {
+			return errors.New("-limit harus positif")
+		}
+		var n int64
+		var err error
+		if *all {
+			n, err = files.CopyAll(ctx)
+		} else {
+			n, err = files.CopyMissing(ctx, *limit)
+		}
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(stdout, "%d file diantrekan. Server menyalinnya di latar belakang.\n", n)
 		return nil
 	}
 	return errUsage

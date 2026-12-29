@@ -80,6 +80,7 @@ func New(opts Options) http.Handler {
 			r.With(short).Patch("/files", a.moveFiles)
 			r.With(short).Get("/files/{id}", a.get)
 			r.With(short).Delete("/files/{id}", a.delete)
+			r.With(short).Post("/files/{id}/copy", a.copyFile)
 			r.With(short).Get("/folders", a.listFolders)
 			r.With(short).Post("/folders", a.createFolder)
 			r.With(short).Patch("/folders/{id}", a.renameFolder)
@@ -115,12 +116,17 @@ type fileResponse struct {
 	FolderID  *int64    `json:"folder_id"`
 	Folder    *string   `json:"folder"`
 	CreatedAt time.Time `json:"created_at"`
+	// Keadaan salinan kedua: done, waiting, failing, missing, atau null kalau mati.
+	Copy *string `json:"copy"`
 }
 
 func (a *api) toResponse(f domain.File) fileResponse {
 	res := fileResponse{ID: f.PublicID, URL: a.publicURL(f), Name: f.Name, MIME: f.MIME, Size: f.Size, SHA256: f.SHA256, CreatedAt: f.CreatedAt}
 	if f.FolderID != 0 {
 		res.FolderID, res.Folder = &f.FolderID, &f.Folder
+	}
+	if state := a.Files.CopyState(f); state != "" {
+		res.Copy = &state
 	}
 	return res
 }
@@ -333,6 +339,16 @@ func (a *api) delete(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// copyFile meminta salinan kedua dibuat ulang di latar belakang.
+func (a *api) copyFile(w http.ResponseWriter, r *http.Request) {
+	file, err := a.Files.Copy(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]fileResponse{"file": a.toResponse(file)})
+}
+
 // fail menerjemahkan error menjadi respons. Detail error yang tidak dikenal
 // hanya masuk log.
 func (a *api) fail(w http.ResponseWriter, r *http.Request, err error) {
@@ -343,6 +359,8 @@ func (a *api) fail(w http.ResponseWriter, r *http.Request, err error) {
 		writeError(w, r, http.StatusNotFound, "folder_not_found", "Folder tidak ditemukan.")
 	case errors.Is(err, domain.ErrFolderExists):
 		writeError(w, r, http.StatusConflict, "folder_exists", "Nama folder sudah dipakai.")
+	case errors.Is(err, domain.ErrCopiesDisabled):
+		writeError(w, r, http.StatusConflict, "copies_disabled", "Salinan kedua tidak aktif di server.")
 	case errors.Is(err, domain.ErrInvalidName):
 		writeError(w, r, http.StatusBadRequest, "invalid_name", "Nama wajib diisi, maksimal 60 karakter.")
 	case errors.Is(err, domain.ErrFileTooLarge):

@@ -56,7 +56,8 @@ Langkah lengkap: [README](README.md#backup).
 
 ## Phase berikutnya
 
-Prompt aslinya ada di [docs/phase-berikutnya.md](docs/phase-berikutnya.md). Mulai setelah pemasangan dan backup beres.
+Prompt aslinya ada di [docs/phase-berikutnya.md](docs/phase-berikutnya.md). Mulai Phase 7 setelah pemasangan dan backup beres.
 
-- [ ] Phase 6: cadangan Discord. Laporkan dulu hasil pemeriksaan ketentuan Discord sebelum menulis kode
+- [x] Phase 6: salinan kedua di S3, R2, atau B2. Menggantikan rencana Discord, karena ketentuan Discord tidak menjamin penyimpanan file
+- [ ] Phase 6: pasang di VPS, buat bucket dan kuncinya, lalu uji dengan layanan asli
 - [ ] Phase 7 (opsional): optimasi gambar. Tunggu pilihan pemilik soal libvips sebelum menulis kode

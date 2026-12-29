@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"hash"
 	"io"
 	"log/slog"
 	"strings"
@@ -213,35 +212,24 @@ func (d *Driver) Check(ctx context.Context) error {
 	return d.checkErr
 }
 
-// Open langsung membuka part pertama supaya kegagalan ketahuan sebelum ada byte
-// yang dikirim ke pengunjung. Part berikutnya dibuka saat dibutuhkan.
 func (d *Driver) Open(ctx context.Context, parts []domain.Part, offset, length int64) (io.ReadCloser, error) {
 	slices, err := storage.Select(parts, offset, length)
 	if err != nil {
 		return nil, err
 	}
-	first, err := d.openSlice(ctx, slices[0])
-	if err != nil {
-		return nil, err
-	}
-	return &rangeReader{ctx: ctx, driver: d, current: first, rest: slices[1:]}, nil
+	return storage.OpenSlices(slices, func(s storage.Slice) (io.ReadCloser, error) { return d.openPart(ctx, s.Part) })
 }
 
-func (d *Driver) openSlice(ctx context.Context, s storage.Slice) (*sliceReader, error) {
-	fail := func(err error) (*sliceReader, error) {
-		return nil, fmt.Errorf("mengambil part %d: %w", s.Part.Index, err)
-	}
+func (d *Driver) openPart(ctx context.Context, part domain.Part) (body io.ReadCloser, err error) {
 	var meta metadata
-	if err := json.Unmarshal(s.Part.Metadata, &meta); err != nil {
-		return fail(err)
+	if err := json.Unmarshal(part.Metadata, &meta); err != nil {
+		return nil, err
 	}
 	if meta.BotID != d.botID {
-		return fail(fmt.Errorf("file dibuat oleh bot %s, sedangkan bot yang aktif %s", meta.BotID, d.botID))
+		return nil, fmt.Errorf("file dibuat oleh bot %s, sedangkan bot yang aktif %s", meta.BotID, d.botID)
 	}
-
-	var body io.ReadCloser
 	refreshed := false
-	err := d.client.retry(ctx, func() error {
+	err = d.client.retry(ctx, func() error {
 		for {
 			path, err := d.path(ctx, meta.FileID)
 			if err != nil {
@@ -257,15 +245,9 @@ func (d *Driver) openSlice(ctx context.Context, s storage.Slice) (*sliceReader, 
 		}
 	})
 	if err != nil {
-		return fail(err)
+		return nil, err
 	}
-
-	r := &sliceReader{body: body, hash: sha256.New(), slice: s, left: s.Offset + s.Length}
-	if _, err := io.CopyN(io.Discard, r, s.Offset); err != nil {
-		r.Close()
-		return fail(err)
-	}
-	return r, nil
+	return body, nil
 }
 
 func (d *Driver) path(ctx context.Context, fileID string) (string, error) {
@@ -293,68 +275,3 @@ func (d *Driver) forgetPath(fileID string) {
 	defer d.pathMu.Unlock()
 	delete(d.paths, fileID)
 }
-
-// sliceReader membaca satu part dari awal sampai akhir potongan yang diminta.
-// Kalau terbaca sampai ujung part, hash-nya ikut dicocokkan.
-type sliceReader struct {
-	body  io.ReadCloser
-	hash  hash.Hash
-	slice storage.Slice
-	left  int64
-}
-
-func (r *sliceReader) Read(p []byte) (int, error) {
-	if r.left == 0 {
-		return 0, io.EOF
-	}
-	n, err := r.body.Read(p[:min(int64(len(p)), r.left)])
-	r.hash.Write(p[:n])
-	r.left -= int64(n)
-	if r.left > 0 {
-		if err == io.EOF {
-			err = io.ErrUnexpectedEOF
-		}
-		return n, err
-	}
-	if r.slice.Offset+r.slice.Length == r.slice.Part.Size &&
-		hex.EncodeToString(r.hash.Sum(nil)) != r.slice.Part.SHA256 {
-		return n, fmt.Errorf("hash part %d tidak cocok", r.slice.Part.Index)
-	}
-	return n, nil
-}
-
-func (r *sliceReader) Close() error { return r.body.Close() }
-
-type rangeReader struct {
-	ctx     context.Context
-	driver  *Driver
-	current *sliceReader
-	rest    []storage.Slice
-	err     error
-}
-
-func (r *rangeReader) Read(p []byte) (int, error) {
-	if r.err != nil {
-		return 0, r.err
-	}
-	for {
-		n, err := r.current.Read(p)
-		if err != io.EOF {
-			r.err = err
-			return n, err
-		}
-		if len(r.rest) == 0 {
-			r.err = io.EOF
-			return n, io.EOF
-		}
-		next, err := r.driver.openSlice(r.ctx, r.rest[0])
-		if err != nil {
-			r.err = err
-			return n, err
-		}
-		r.current.Close()
-		r.current, r.rest = next, r.rest[1:]
-	}
-}
-
-func (r *rangeReader) Close() error { return r.current.Close() }

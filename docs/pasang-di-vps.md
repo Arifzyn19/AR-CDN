@@ -61,7 +61,7 @@ Semua yang diketik atau tampil di Claude Code ikut terkirim ke layanan Claude, t
 |---|---|
 | `~/arcdn-release/arcdn password` | Password panel |
 | `~/arcdn-release/arcdn backup key` | Kunci rahasia backup |
-| `sudo nano /etc/arcdn/arcdn.env` | Token bot dan hash password |
+| `sudo nano /etc/arcdn/arcdn.env` | Token bot, hash password, dan kunci S3 |
 | `sudo rclone config --config /etc/arcdn/rclone.conf` | Kredensial tujuan backup |
 | `sudo arcdn token create -name NAMA` | API token |
 | `sudo arcdn restore FILE` | Kunci rahasia backup |

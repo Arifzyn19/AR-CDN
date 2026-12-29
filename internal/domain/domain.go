@@ -4,6 +4,7 @@ package domain
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 )
 
@@ -19,6 +20,7 @@ var (
 	ErrInvalidName     = errors.New("nama tidak valid")
 	// ErrStorageUnavailable berarti gangguan sementara. Operasi boleh diulang.
 	ErrStorageUnavailable = errors.New("storage sedang tidak tersedia")
+	ErrCopiesDisabled     = errors.New("salinan kedua tidak aktif, atur ARCDN_S3_ENABLED")
 )
 
 // FileStatus menentukan apakah file terlihat oleh pengguna.
@@ -42,6 +44,19 @@ type File struct {
 	Folder    string // nama folder, hanya diisi saat dibaca
 	Status    FileStatus
 	CreatedAt time.Time
+
+	// Hanya diisi saat dibaca.
+	Drivers      []string // tempat replikanya berada
+	CopyQueued   bool     // menunggu disalin ke storage kedua
+	CopyAttempts int      // percobaan salin yang sudah gagal
+}
+
+func (f File) HasReplica(driver string) bool { return slices.Contains(f.Drivers, driver) }
+
+// CopyStats merangkum salinan kedua dari semua file aktif.
+type CopyStats struct {
+	Copied, Waiting, Failing, Missing int
+	LastError                         string
 }
 
 // Replica adalah satu salinan utuh sebuah file di satu driver.

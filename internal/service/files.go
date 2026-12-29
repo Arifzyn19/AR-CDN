@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -38,6 +39,12 @@ type Files struct {
 	tempDir string
 	maxSize int64
 	log     *slog.Logger
+
+	second storage.Driver // nil kalau salinan kedua mati
+	wake   chan struct{}  // membangunkan RunCopies
+
+	failedMu sync.Mutex
+	failedAt map[string]time.Time // kegagalan terakhir per driver
 }
 
 // NewFiles menyimpan file baru ke primary. Driver lain hanya dipakai untuk
@@ -50,7 +57,8 @@ func NewFiles(repo *repository.Repository, tempDir string, maxSize int64, log *s
 	for _, d := range others {
 		drivers[d.Name()] = d
 	}
-	return &Files{repo: repo, primary: primary, drivers: drivers, tempDir: tempDir, maxSize: maxSize, log: log}, nil
+	return &Files{repo: repo, primary: primary, drivers: drivers, tempDir: tempDir, maxSize: maxSize, log: log,
+		wake: make(chan struct{}, 1), failedAt: map[string]time.Time{}}, nil
 }
 
 // CleanTemp menghapus sisa upload dari proses yang mati mendadak. Panggil hanya
@@ -84,12 +92,7 @@ func (s *Files) Upload(ctx context.Context, name string, folderID int64, r io.Re
 	if err != nil {
 		return domain.File{}, false, fmt.Errorf("membuat file sementara: %w", err)
 	}
-	defer func() {
-		tmp.Close()
-		if rmErr := os.Remove(tmp.Name()); rmErr != nil {
-			s.log.ErrorContext(ctx, "file sementara gagal dihapus", "error", rmErr)
-		}
-	}()
+	defer s.discardTemp(ctx, tmp)
 
 	hash := sha256.New()
 	size, err := io.Copy(io.MultiWriter(tmp, hash), io.LimitReader(r, s.maxSize+1))
@@ -133,7 +136,7 @@ func (s *Files) Upload(ctx context.Context, name string, folderID int64, r io.Re
 
 	parts, err := s.primary.Save(ctx, file.PublicID, tmp, size)
 	if err != nil {
-		if left := s.leftovers(s.primary, nil, err); len(left) > 0 {
+		if left := leftovers(s.primary.Name(), nil, err); len(left) > 0 {
 			s.recordLeftovers(ctx, left)
 		}
 		return domain.File{}, false, fmt.Errorf("menyimpan ke storage: %w", err)
@@ -144,14 +147,19 @@ func (s *Files) Upload(ctx context.Context, name string, folderID int64, r io.Re
 	bg, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 	defer cancel()
 
-	err = s.repo.CreateFile(bg, file, domain.Replica{Driver: s.primary.Name(), Parts: parts})
+	var copyTo []string
+	if s.second != nil {
+		copyTo = append(copyTo, s.second.Name())
+	}
+	err = s.repo.CreateFile(bg, file, domain.Replica{Driver: s.primary.Name(), Parts: parts}, copyTo...)
 	if err == nil {
+		s.wakeCopies()
 		// Dibaca ulang supaya nama foldernya ikut terisi.
 		file, err := s.repo.FileByPublicID(bg, file.PublicID)
 		return file, true, err
 	}
 	if delErr := s.primary.Delete(bg, parts); delErr != nil {
-		s.recordLeftovers(ctx, s.leftovers(s.primary, parts, delErr))
+		s.recordLeftovers(ctx, leftovers(s.primary.Name(), parts, delErr))
 	}
 	if errors.Is(err, domain.ErrDuplicateHash) {
 		// Upload lain dengan isi yang sama selesai lebih dulu.
@@ -159,6 +167,13 @@ func (s *Files) Upload(ctx context.Context, name string, folderID int64, r io.Re
 		return existing, false, err
 	}
 	return domain.File{}, false, fmt.Errorf("mencatat file: %w", err)
+}
+
+func (s *Files) discardTemp(ctx context.Context, tmp *os.File) {
+	tmp.Close()
+	if err := os.Remove(tmp.Name()); err != nil {
+		s.log.ErrorContext(ctx, "file sementara gagal dihapus", "error", err)
+	}
 }
 
 func (s *Files) Get(ctx context.Context, publicID string) (domain.File, error) {
@@ -176,31 +191,34 @@ func (s *Files) List(ctx context.Context, q domain.FileQuery) ([]domain.File, in
 // Delete menghapus isi file dari semua replika, lalu catatannya. Kalau storage
 // terganggu sementara, file tetap tersembunyi dan Delete bisa dipanggil lagi.
 // Part yang ditolak permanen oleh storage dicatat untuk ditinjau, dan jumlahnya
-// dikembalikan.
+// dikembalikan. Salinan kedua tidak pernah menggagalkan penghapusan: apa pun
+// masalahnya, sisanya dicatat.
 func (s *Files) Delete(ctx context.Context, publicID string) (needsReview int, err error) {
 	file, err := s.repo.FileByPublicID(ctx, publicID)
 	if err != nil {
 		return 0, err
 	}
+	if err := s.repo.MarkDeleting(ctx, file.ID); err != nil {
+		return 0, fmt.Errorf("menandai penghapusan: %w", err)
+	}
+	// Dibaca setelah ditandai, karena sesudah itu tidak ada salinan baru yang bisa
+	// tercatat.
 	replicas, err := s.repo.Replicas(ctx, file.ID)
 	if err != nil {
 		return 0, fmt.Errorf("membaca replika: %w", err)
-	}
-	if err := s.repo.MarkDeleting(ctx, file.ID); err != nil {
-		return 0, fmt.Errorf("menandai penghapusan: %w", err)
 	}
 	if s.cache != nil {
 		s.cache.Remove(file.PublicID)
 	}
 	var left []domain.Leftover
-	for _, replica := range replicas {
+	for i, replica := range replicas {
 		driver, err := s.driver(replica.Driver)
-		if err != nil {
-			return 0, err
+		if err == nil {
+			err = driver.Delete(ctx, replica.Parts)
 		}
-		err = driver.Delete(ctx, replica.Parts)
-		if _, permanent := errors.AsType[*storage.LeftoverError](err); permanent {
-			left = append(left, s.leftovers(driver, nil, err)...)
+		_, permanent := errors.AsType[*storage.LeftoverError](err)
+		if err != nil && (permanent || i > 0) {
+			left = append(left, leftovers(replica.Driver, replica.Parts, err)...)
 		} else if err != nil {
 			return 0, fmt.Errorf("menghapus dari storage: %w", err)
 		}
@@ -246,16 +264,7 @@ func (s *Files) verifyReplica(ctx context.Context, file domain.File, replica dom
 		return err
 	}
 	defer body.Close()
-	hash := sha256.New()
-	size, err := io.Copy(hash, body)
-	if err != nil {
-		return err
-	}
-	if got := hex.EncodeToString(hash.Sum(nil)); size != file.Size || got != file.SHA256 {
-		return fmt.Errorf("isi tidak cocok: %d byte dengan hash %s, seharusnya %d byte dengan hash %s",
-			size, got, file.Size, file.SHA256)
-	}
-	return nil
+	return checkContent(body, file)
 }
 
 func (s *Files) driver(name string) (storage.Driver, error) {
@@ -313,14 +322,14 @@ func (s *Files) ResolveLeftover(ctx context.Context, id int64) error {
 
 // leftovers mengambil part yang tertinggal dari err. fallback dipakai kalau
 // driver tidak merincinya.
-func (s *Files) leftovers(driver storage.Driver, fallback []domain.Part, err error) []domain.Leftover {
+func leftovers(driver string, fallback []domain.Part, err error) []domain.Leftover {
 	parts := fallback
 	if left, ok := errors.AsType[*storage.LeftoverError](err); ok {
 		parts = left.Parts
 	}
 	list := make([]domain.Leftover, len(parts))
 	for i, p := range parts {
-		list[i] = domain.Leftover{Driver: driver.Name(), Part: p, Reason: err.Error(), CreatedAt: time.Now()}
+		list[i] = domain.Leftover{Driver: driver, Part: p, Reason: err.Error(), CreatedAt: time.Now()}
 	}
 	return list
 }

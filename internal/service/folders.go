@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -46,6 +48,7 @@ func (s *Files) Move(ctx context.Context, publicIDs []string, folderID int64) (m
 type StorageStatus struct {
 	Driver  string
 	Primary bool
+	Copies  bool // menerima salinan kedua
 	Err     error
 }
 
@@ -54,6 +57,7 @@ type Status struct {
 	Storage             []StorageStatus
 	CacheUsed, CacheMax int64
 	CacheFiles          int
+	Copies              *domain.CopyStats // nil kalau salinan kedua mati
 }
 
 // Status memeriksa semua driver yang aktif dan menghitung pemakaian.
@@ -62,11 +66,18 @@ func (s *Files) Status(ctx context.Context) (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
-	out := Status{Stats: stats, Storage: []StorageStatus{{s.primary.Name(), true, s.primary.Check(ctx)}}}
-	for name, d := range s.drivers {
-		if name != s.primary.Name() {
-			out.Storage = append(out.Storage, StorageStatus{name, false, d.Check(ctx)})
+	out := Status{Stats: stats, Storage: []StorageStatus{{Driver: s.primary.Name(), Primary: true, Err: s.primary.Check(ctx)}}}
+	for _, name := range slices.Sorted(maps.Keys(s.drivers)) {
+		if d := s.drivers[name]; d != s.primary {
+			out.Storage = append(out.Storage, StorageStatus{Driver: name, Copies: d == s.second, Err: d.Check(ctx)})
 		}
+	}
+	if s.second != nil {
+		copies, err := s.CopyStats(ctx)
+		if err != nil {
+			return Status{}, err
+		}
+		out.Copies = &copies
 	}
 	if s.cache != nil {
 		out.CacheUsed, out.CacheMax, out.CacheFiles = s.cache.Usage()

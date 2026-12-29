@@ -279,7 +279,35 @@ Jangan menghapus pesan di channel secara manual, karena isi file ada di sana. Da
 
 File yang sudah tersimpan di disk lokal tetap di sana saat driver diganti, dan tetap bisa diakses.
 
-### Memeriksa isi file
+## Salinan kedua di S3
+
+Setiap file baru bisa disalin ke AWS S3, Cloudflare R2, atau Backblaze B2. Telegram tetap storage utama. Penyalinan berjalan di latar belakang, jadi upload tidak menunggunya, dan gangguan di S3 tidak mengganggu upload atau penyajian file. Kalau Telegram gagal dan file tidak ada di cache, isinya diambil dari salinan ini.
+
+> Salinan ini tidak menggantikan [Backup](#backup). Tanpa database, isi bucket tidak bisa dihubungkan lagi dengan URL-nya.
+
+1. Buat bucket **privat**, lalu kunci akses yang hanya berlaku untuk bucket itu, dengan izin baca, tulis, hapus, dan melihat daftar objek. Di R2 pilih izin **Object Read & Write**. Di B2 jangan memakai master key, karena tidak didukung.
+2. Isi `ARCDN_S3_*` di `/etc/arcdn/arcdn.env`. Contohnya ada di [.env.example](.env.example).
+3. Periksa dan jalankan ulang:
+
+   ```bash
+   sudo arcdn config && sudo systemctl restart arcdn
+   ```
+
+4. Halaman Pengaturan di panel menampilkan status S3. Keadaan salinan tiap file ada di jendela detailnya, beserta tombol **Salin ulang**.
+5. Antrekan file lama sedikit demi sedikit. Server yang sedang berjalan akan menyalinnya:
+
+   ```bash
+   sudo arcdn copy add -limit 100
+   sudo arcdn copy status
+   ```
+
+File yang gagal disalin dicoba lagi otomatis, dengan jeda 1 menit sampai 1 jam. `sudo arcdn verify ID` memeriksa isi di Telegram dan di S3 sekaligus.
+
+Menghapus file juga menghapus salinannya. Kalau S3 sedang terganggu, file tetap terhapus dari CDN dan sisanya bisa dibersihkan dengan `sudo arcdn review retry`.
+
+**Pindah layanan atau bucket:** ganti env, jalankan ulang server, lalu `sudo arcdn copy add -all`. Objek di bucket lama tidak ikut dihapus dan akan muncul di `arcdn review list`. Hapus sendiri bucket lamanya, lalu tandai dengan `arcdn review done ID`.
+
+## Memeriksa isi file
 
 ```bash
 ./bin/arcdn verify ID [ID...]
@@ -287,7 +315,7 @@ File yang sudah tersimpan di disk lokal tetap di sana saat driver diganti, dan t
 
 Perintah ini mengunduh file dari storage dan mencocokkan hash-nya.
 
-### Sisa file yang gagal dihapus
+## Sisa file yang gagal dihapus
 
 Telegram bisa menolak penghapusan, misalnya untuk pesan yang lebih tua dari 48 jam. File tetap hilang dari CDN, tapi pesannya dicatat untuk ditinjau dan respons hapus berisi `"needs_review"`.
 
@@ -310,6 +338,7 @@ Semua endpoint di bawah kecuali `/f/` dan `/healthz` butuh header `Authorization
 | PATCH | `/api/v1/files` | Pindahkan file: `{"ids": [...], "folder_id": ID atau null}` |
 | GET | `/api/v1/files/{id}` | Detail file |
 | DELETE | `/api/v1/files/{id}` | Hapus file |
+| POST | `/api/v1/files/{id}/copy` | Membuat ulang salinan kedua di latar belakang |
 | GET, POST | `/api/v1/folders` | Daftar folder, atau buat folder: `{"name": "..."}` |
 | PATCH, DELETE | `/api/v1/folders/{id}` | Ganti nama atau hapus folder |
 | GET, HEAD | `/f/{id}.{ekstensi}` | Isi file, tanpa token |

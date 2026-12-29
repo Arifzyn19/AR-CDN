@@ -20,6 +20,8 @@ import (
 	"github.com/Arifzyn19/AR-CDN/internal/repository"
 	"github.com/Arifzyn19/AR-CDN/internal/service"
 	"github.com/Arifzyn19/AR-CDN/internal/storage/local"
+	"github.com/Arifzyn19/AR-CDN/internal/storage/s3"
+	"github.com/Arifzyn19/AR-CDN/internal/storage/s3/s3test"
 )
 
 const password = "kuda baterai staples"
@@ -360,6 +362,67 @@ func TestStatus(t *testing.T) {
 	}
 	e.want(e.call("GET", "/api/v1/status", "", &s), 200)
 	if s.Files != 1 || s.Bytes != 9 || s.CacheMax != 10*maxSize || len(s.Storage) != 1 || !s.Storage[0].OK || !s.Storage[0].Primary {
+		t.Errorf("%+v", s)
+	}
+}
+
+func TestSecondCopyInAPI(t *testing.T) {
+	second := s3test.New()
+	defer second.Close()
+	e := newPanelEnv(t)
+	e.login()
+	id := e.upload("", "a.png", png+"1").File.ID
+	copyPath := "/api/v1/files/" + id + "/copy"
+
+	var one struct{ File struct{ Copy *string } }
+	e.want(e.call("GET", "/api/v1/files/"+id, "", &one), 200)
+	if one.File.Copy != nil {
+		t.Errorf("copy = %q saat fitur mati", *one.File.Copy)
+	}
+	e.want(e.call("POST", copyPath, "", nil), 409)
+
+	driver, err := s3.New(s3.Options{Endpoint: second.URL, Region: s3test.Region, Bucket: s3test.Bucket, AccessKey: s3test.AccessKey,
+		SecretKey: s3test.SecretKey, PartSize: s3.DefaultPartSize, Log: slog.New(slog.DiscardHandler)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	disk, err := local.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer disk.Close()
+	files, err := service.NewFiles(e.repo, t.TempDir(), maxSize, slog.New(slog.DiscardHandler), disk, driver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := files.EnableCopies("s3"); err != nil {
+		t.Fatal(err)
+	}
+	e.h = New(Options{Files: files, Tokens: service.NewTokens(e.repo), Sessions: service.NewSessions(e.repo, hashFor(t, password)),
+		Log: slog.New(slog.DiscardHandler), MaxFileSize: maxSize, RequestTimeout: 5 * time.Second, UploadTimeout: 5 * time.Second})
+	e.login()
+
+	state := func(want string) {
+		t.Helper()
+		e.want(e.call("GET", "/api/v1/files/"+id, "", &one), 200)
+		if one.File.Copy == nil || *one.File.Copy != want {
+			t.Errorf("copy = %v, harusnya %s", one.File.Copy, want)
+		}
+	}
+	state("missing")
+	e.want(e.call("POST", copyPath, "", nil), 202)
+	state("waiting")
+	e.want(e.call("POST", "/api/v1/files/tidakada/copy", "", nil), 404)
+
+	var s struct {
+		Storage []struct {
+			Driver     string
+			Copies, OK bool
+		}
+		Copies struct{ Waiting int }
+	}
+	e.want(e.call("GET", "/api/v1/status", "", &s), 200)
+	if len(s.Storage) != 2 || !s.Storage[1].Copies || !s.Storage[1].OK || s.Copies.Waiting != 1 {
 		t.Errorf("%+v", s)
 	}
 }
